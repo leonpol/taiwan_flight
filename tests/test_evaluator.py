@@ -206,3 +206,38 @@ def test_open_jaw_taiwan_airports_and_good_price_4_6h_comparison() -> None:
     assert any(b.startswith("Long Layover 24h") for b in by_price[1200].badges)
     assert "Self-Transfer (≥4h)" in by_price[1200].badges
     assert evaluated[0].price_usd == 1200
+
+
+def test_outbound_window_includes_oct_3_and_4() -> None:
+    inbound = FlightSector(
+        segments=[
+            _seg("TPE", "HKG", "2027-10-23T14:00:00", "2027-10-23T15:35:00", "CX", "431"),
+            _seg("HKG", "TLV", "2027-10-23T18:35:00", "2027-10-24T01:20:00", "CX", "675", lv_min=180),
+        ],
+        total_duration_minutes=980,
+    )
+
+    def _make_out(dep_date: str, price: int) -> RawItinerary:
+        return RawItinerary(
+            source_provider="test",
+            price_usd=price,
+            pnr_count=1,
+            ticket_structure="single_ticket",
+            outbound=FlightSector(
+                segments=[
+                    _seg("TLV", "HKG", f"{dep_date}T22:00:00", f"{dep_date}T14:00:00", "CX", "676"),
+                    _seg("HKG", "TPE", f"{dep_date}T17:00:00", f"{dep_date}T18:55:00", "CX", "472", lv_min=180),
+                ],
+                total_duration_minutes=955,
+            ),
+            inbound=inbound,
+        )
+
+    evaluated = evaluate_itineraries(
+        [
+            _make_out("2027-10-02", 1400),
+            _make_out("2027-10-03", 1500),
+            _make_out("2027-10-04", 1600),
+        ]
+    )
+    assert sorted(e.outbound_date for e in evaluated) == ["2027-10-03", "2027-10-04"]

@@ -21,8 +21,8 @@ class SearchConfig:
     cabin_class: str = "ECONOMY"
     currency: str = "USD"
 
-    # Travel window (Requirement 3: Leave TLV Oct 5-9 2027, Return Oct 22-24 2027)
-    outbound_start: date = date(2027, 10, 5)
+    # Travel window (Requirement 3: Leave TLV Oct 3-9 2027, Return Oct 22-24 2027)
+    outbound_start: date = date(2027, 10, 3)
     outbound_end: date = date(2027, 10, 9)
     inbound_start: date = date(2027, 10, 22)
     inbound_end: date = date(2027, 10, 24)
