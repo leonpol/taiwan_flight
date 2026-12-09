@@ -99,3 +99,47 @@ def test_format_telegram_message_includes_eva_europe_direct() -> None:
     assert "BR72" in msg
     assert "TPE→MUC" in msg
     assert "BR71" in msg
+
+
+def test_send_telegram_notification_splits_when_urls_exceed_entity_budget(monkeypatch) -> None:
+    from unittest.mock import MagicMock, patch
+    from notifier import TELEGRAM_MAX_HTML_CHARS, send_telegram_notification
+
+    snap = _sample_snapshot(1704, None)
+    long_url = "https://www.kiwi.com/en/booking/?token=" + ("x" * 1600)
+    snap["strict_matches"] = [
+        {**snap["strict_matches"][0], "booking_url": long_url} for _ in range(3)
+    ]
+    snap["summary"]["eva_europe_direct_count"] = 3
+    snap["summary"]["min_eva_europe_direct_price_usd"] = 1158
+    snap["eva_europe_direct"] = [
+        {
+            "price_usd": 1158,
+            "price_delta_usd": None,
+            "outbound_date": "2027-10-09",
+            "inbound_date": "2027-10-24",
+            "taiwan_arrival_airport": "TPE",
+            "taiwan_departure_airport": "TPE",
+            "badges": ["EVA Air Direct"],
+            "booking_url": long_url,
+            "outbound": {"segments": [{"carrier_code": "BR", "flight_number": "72", "origin_code": "MUC", "dest_code": "TPE"}]},
+            "inbound": {"segments": [{"carrier_code": "BR", "flight_number": "71", "origin_code": "TPE", "dest_code": "MUC"}]},
+        }
+        for _ in range(3)
+    ]
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "dummy-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "12345")
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {"ok": True}
+
+    with patch("notifier.requests.post", return_value=mock_resp) as mock_post:
+        res = send_telegram_notification(snap, force=True)
+
+    assert res["sent"] is True
+    assert res["messages_sent"] == 2
+    assert mock_post.call_count == 2
+    sent_texts = [call.kwargs["json"]["text"] for call in mock_post.call_args_list]
+    assert all(len(t) <= TELEGRAM_MAX_HTML_CHARS for t in sent_texts)
+    assert "TLV→BKK→TPE" in sent_texts[0]
+    assert "EVA Air Direct (Europe ↔ TPE)" in sent_texts[1]

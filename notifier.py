@@ -97,11 +97,82 @@ def classify_alert_reasons(snapshot: dict[str, Any], cfg: SearchConfig = DEFAULT
     return reasons
 
 
+# Telegram Bot API rejects a single sendMessage with ENTITIES_TOO_LONG when
+# the combined text + link entity URLs exceed ~10KB (Kiwi booking tokens are ~1.5KB each).
+TELEGRAM_MAX_HTML_CHARS = 7500
+
+
+def _format_eva_direct_lines(
+    eva_direct: list[dict[str, Any]],
+    cfg: SearchConfig,
+    *,
+    include_booking_links: bool = True,
+) -> list[str]:
+    lines: list[str] = []
+    for idx, it in enumerate(eva_direct[:3], 1):
+        out_seg = it["outbound"]["segments"][0]
+        in_seg = it["inbound"]["segments"][0]
+        out_flt = f"{out_seg.get('carrier_code', '')}{out_seg.get('flight_number', '')}"
+        in_flt = f"{in_seg.get('carrier_code', '')}{in_seg.get('flight_number', '')}"
+        out_chain = f"{out_seg['origin_code']}→{out_seg['dest_code']}"
+        in_chain = f"{in_seg['origin_code']}→{in_seg['dest_code']}"
+        delta = it.get("price_delta_usd")
+        delta_txt = f" ({'+' if delta > 0 else ''}${delta})" if delta else ""
+
+        gf_url = it.get("google_flights_url") or build_google_flights_url(
+            out_date=it["outbound_date"],
+            in_date=it["inbound_date"],
+            out_dest=out_seg["dest_code"],
+            in_orig=in_seg["origin_code"],
+            origin=out_seg["origin_code"],
+            return_dest=in_seg["dest_code"],
+            max_stops=0,
+            airlines=[cfg.eva_carrier_code],
+        )
+        link_parts: list[str] = []
+        if include_booking_links and it.get("booking_url"):
+            link_parts.append(f'<a href="{html.escape(it["booking_url"], quote=True)}">Book</a>')
+        if gf_url:
+            link_parts.append(f'<a href="{html.escape(gf_url, quote=True)}">Google Flights</a>')
+        links_str = " · ".join(link_parts)
+
+        lines.append(
+            f"<b>{idx}. ${it['price_usd']}{html.escape(delta_txt)}</b> · {html.escape(it['outbound_date'])} → {html.escape(it['inbound_date'])}\n"
+            f"  <code>{html.escape(out_chain)}</code> ({html.escape(out_flt)}) / "
+            f"<code>{html.escape(in_chain)}</code> ({html.escape(in_flt)})"
+            + (f" — {links_str}" if links_str else "")
+        )
+    return lines
+
+
+def format_eva_direct_telegram_message(
+    snapshot: dict[str, Any],
+    cfg: SearchConfig = DEFAULT_CONFIG,
+    *,
+    include_booking_links: bool = True,
+) -> str:
+    """Build a standalone HTML Telegram message for direct EVA Air Europe <-> TPE fares."""
+    s = snapshot.get("summary") or {}
+    eva_direct = snapshot.get("eva_europe_direct") or []
+    min_eva_eu = s.get("min_eva_europe_direct_price_usd")
+    eva_count = s.get("eva_europe_direct_count", len(eva_direct))
+    lines = [
+        f"✈️ <b>EVA Air Direct (Europe ↔ TPE) — {html.escape(snapshot.get('run_date', ''))}</b>",
+        f"\n<b>Summary:</b> {eva_count} nonstop options (Best: <b>${min_eva_eu if min_eva_eu else '—'}</b>)",
+        "",
+    ]
+    lines.extend(_format_eva_direct_lines(eva_direct, cfg, include_booking_links=include_booking_links))
+    return "\n".join(lines)
+
+
 def format_telegram_message(
     snapshot: dict[str, Any],
     alert_reasons: list[str],
     cfg: SearchConfig = DEFAULT_CONFIG,
     is_test: bool = False,
+    *,
+    include_eva_direct: bool = True,
+    include_booking_links: bool = True,
 ) -> str:
     """Build a crisp HTML-formatted Telegram message with direct booking links."""
     s = snapshot.get("summary") or {}
@@ -151,7 +222,7 @@ def format_telegram_message(
             return_dest=it["inbound"]["segments"][-1]["dest_code"],
         )
         link_parts: list[str] = []
-        if it.get("booking_url"):
+        if include_booking_links and it.get("booking_url"):
             link_parts.append(f'<a href="{html.escape(it["booking_url"], quote=True)}">Book</a>')
         if gf_url:
             link_parts.append(f'<a href="{html.escape(gf_url, quote=True)}">Google Flights</a>')
@@ -166,47 +237,50 @@ def format_telegram_message(
         )
 
     eva_direct = snapshot.get("eva_europe_direct") or []
-    if eva_direct:
+    if include_eva_direct and eva_direct:
         lines.append("\n<b>EVA Air Direct (Europe ↔ TPE):</b>")
-        for idx, it in enumerate(eva_direct[:3], 1):
-            out_seg = it["outbound"]["segments"][0]
-            in_seg = it["inbound"]["segments"][0]
-            out_flt = f"{out_seg.get('carrier_code', '')}{out_seg.get('flight_number', '')}"
-            in_flt = f"{in_seg.get('carrier_code', '')}{in_seg.get('flight_number', '')}"
-            out_chain = f"{out_seg['origin_code']}→{out_seg['dest_code']}"
-            in_chain = f"{in_seg['origin_code']}→{in_seg['dest_code']}"
-            delta = it.get("price_delta_usd")
-            delta_txt = f" ({'+' if delta > 0 else ''}${delta})" if delta else ""
-
-            gf_url = it.get("google_flights_url") or build_google_flights_url(
-                out_date=it["outbound_date"],
-                in_date=it["inbound_date"],
-                out_dest=out_seg["dest_code"],
-                in_orig=in_seg["origin_code"],
-                origin=out_seg["origin_code"],
-                return_dest=in_seg["dest_code"],
-                max_stops=0,
-                airlines=[cfg.eva_carrier_code],
-            )
-            link_parts = []
-            if it.get("booking_url"):
-                link_parts.append(f'<a href="{html.escape(it["booking_url"], quote=True)}">Book</a>')
-            if gf_url:
-                link_parts.append(f'<a href="{html.escape(gf_url, quote=True)}">Google Flights</a>')
-            links_str = " · ".join(link_parts)
-
-            lines.append(
-                f"<b>{idx}. ${it['price_usd']}{html.escape(delta_txt)}</b> · {html.escape(it['outbound_date'])} → {html.escape(it['inbound_date'])}\n"
-                f"  <code>{html.escape(out_chain)}</code> ({html.escape(out_flt)}) / "
-                f"<code>{html.escape(in_chain)}</code> ({html.escape(in_flt)})"
-                + (f" — {links_str}" if links_str else "")
-            )
+        lines.extend(_format_eva_direct_lines(eva_direct, cfg, include_booking_links=include_booking_links))
 
     gf_horizon = ((snapshot.get("providers") or {}).get("google_flights") or {}).get("google_flights_return_unlocks_on")
     if gf_horizon:
         lines.append(f"\n<i>Daily schedule: 06:15 Asia/Jerusalem · GF 330d window opens {html.escape(gf_horizon)}</i>")
 
     return "\n".join(lines)
+
+
+def _post_telegram_html(token: str, chat_id: str, text: str, fallback_text: str) -> tuple[bool, str | None]:
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload_text = text if len(text) <= TELEGRAM_MAX_HTML_CHARS else fallback_text
+    resp = requests.post(
+        url,
+        json={
+            "chat_id": chat_id,
+            "text": payload_text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        },
+        timeout=15,
+    )
+    body = resp.json()
+    if body.get("ok"):
+        return True, None
+    err_desc = str(body.get("description", "unknown Telegram error"))
+    if "ENTITIES_TOO_LONG" in err_desc and payload_text != fallback_text:
+        resp2 = requests.post(
+            url,
+            json={
+                "chat_id": chat_id,
+                "text": fallback_text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=15,
+        )
+        body2 = resp2.json()
+        if body2.get("ok"):
+            return True, None
+        err_desc = str(body2.get("description", err_desc))
+    return False, err_desc
 
 
 def send_telegram_notification(
@@ -234,23 +308,46 @@ def send_telegram_notification(
     if not should_send:
         return {"sent": False, "reason": "no_deal_trigger_today"}
 
-    text = format_telegram_message(snapshot, reasons, cfg, is_test=is_test)
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    resp = requests.post(
-        url,
-        json={
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        },
-        timeout=15,
-    )
-    body = resp.json()
-    if not body.get("ok"):
-        err_desc = body.get("description", "unknown Telegram error")
-        log.error("Telegram sendMessage failed: %s", err_desc)
-        return {"sent": False, "reason": err_desc}
+    combined = format_telegram_message(snapshot, reasons, cfg, is_test=is_test)
+    eva_direct = snapshot.get("eva_europe_direct") or []
 
-    log.info("Telegram notification sent to chat_id=%s (deal_alerts=%d)", chat_id, len(reasons))
-    return {"sent": True, "chat_id": chat_id, "alert_reasons": reasons}
+    # Split into two messages when long Kiwi booking tokens push combined HTML over Telegram's entity budget
+    messages_to_send: list[tuple[str, str]] = []
+    if eva_direct and len(combined) > TELEGRAM_MAX_HTML_CHARS:
+        messages_to_send.append(
+            (
+                format_telegram_message(snapshot, reasons, cfg, is_test=is_test, include_eva_direct=False),
+                format_telegram_message(
+                    snapshot, reasons, cfg, is_test=is_test, include_eva_direct=False, include_booking_links=False
+                ),
+            )
+        )
+        messages_to_send.append(
+            (
+                format_eva_direct_telegram_message(snapshot, cfg, include_booking_links=True),
+                format_eva_direct_telegram_message(snapshot, cfg, include_booking_links=False),
+            )
+        )
+    else:
+        messages_to_send.append(
+            (
+                combined,
+                format_telegram_message(snapshot, reasons, cfg, is_test=is_test, include_booking_links=False),
+            )
+        )
+
+    sent_count = 0
+    for primary_text, fallback_text in messages_to_send:
+        ok, err_desc = _post_telegram_html(token, chat_id, primary_text, fallback_text)
+        if not ok:
+            log.error("Telegram sendMessage failed: %s", err_desc)
+            return {"sent": sent_count > 0, "messages_sent": sent_count, "reason": err_desc}
+        sent_count += 1
+
+    log.info(
+        "Telegram notification sent to chat_id=%s (messages=%d, deal_alerts=%d)",
+        chat_id,
+        sent_count,
+        len(reasons),
+    )
+    return {"sent": True, "messages_sent": sent_count, "chat_id": chat_id, "alert_reasons": reasons}
