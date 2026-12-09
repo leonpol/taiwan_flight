@@ -184,7 +184,10 @@ def _build_kiwi_filter(
 ) -> dict[str, Any]:
     """Merge Kiwi GraphQL filter params without violating stopoverCountries/excludeStopoverCountries mutex."""
     merged = {**base_filter, **filt}
-    if merged.get("stopoverCountries"):
+    if merged.get("maxStopsCount") == 0:
+        merged.pop("excludeStopoverCountries", None)
+        merged.pop("stopoverCountries", None)
+    elif merged.get("stopoverCountries"):
         excluded = {c.upper() for c in cfg.excluded_countries}
         merged["stopoverCountries"] = [
             c for c in merged["stopoverCountries"] if c.upper() not in excluded
@@ -204,8 +207,13 @@ def _fetch_return_pass(
     filt: dict[str, Any],
     sort_by: str,
     cfg: SearchConfig,
+    *,
+    source_ids: list[str] | None = None,
+    dest_ids: list[str] | None = None,
+    provider_prefix: str = "kiwi_rt",
 ) -> tuple[str, list[RawItinerary], str | None]:
-    tw_ids = [f"Station:airport:{code}" for code in cfg.taiwan_airports]
+    src_ids = source_ids or [f"Station:airport:{cfg.origin_airport}"]
+    dst_ids = dest_ids or [f"Station:airport:{code}" for code in cfg.taiwan_airports]
     base_filter = {
         "allowReturnFromDifferentCity": True,
         "allowReturnToDifferentCity": False,
@@ -215,8 +223,8 @@ def _fetch_return_pass(
     variables = {
         "search": {
             "itinerary": {
-                "source": {"ids": [f"Station:airport:{cfg.origin_airport}"]},
-                "destination": {"ids": tw_ids},
+                "source": {"ids": src_ids},
+                "destination": {"ids": dst_ids},
                 "outboundDepartureDate": {"start": out_start, "end": out_end},
                 "inboundDepartureDate": {"start": in_start, "end": in_end},
             },
@@ -255,7 +263,7 @@ def _fetch_return_pass(
 
             results.append(
                 RawItinerary(
-                    source_provider=f"kiwi_rt:{label}",
+                    source_provider=f"{provider_prefix}:{label}",
                     price_usd=price_usd,
                     pnr_count=pnr,
                     ticket_structure=t_struct,
@@ -449,6 +457,95 @@ def fetch_kiwi_itineraries(cfg: SearchConfig = DEFAULT_CONFIG) -> tuple[list[Raw
         "valid_oneway_outbound": len(valid_out),
         "valid_oneway_inbound": len(valid_in),
         "paired_combinations": paired_count,
+        "pass_counts": pass_counts,
+        "errors": errors,
+    }
+    return all_raw, meta
+
+
+def fetch_kiwi_eva_europe_direct(cfg: SearchConfig = DEFAULT_CONFIG) -> tuple[list[RawItinerary], dict[str, Any]]:
+    """Fetch live direct (nonstop) EVA Air (BR) round-trip and Europe open-jaw flights to Taipei (TPE)."""
+    out_start = f"{cfg.outbound_start.isoformat()}T00:00:00"
+    out_end = f"{cfg.outbound_end.isoformat()}T23:59:59"
+    in_start = f"{cfg.inbound_start.isoformat()}T00:00:00"
+    in_end = f"{cfg.inbound_end.isoformat()}T23:59:59"
+
+    tpe_ids = [f"Station:airport:{cfg.eva_europe_dest_airport}"]
+    all_eu_ids = [f"Station:airport:{code}" for code in cfg.eva_europe_airports]
+
+    common_filt: dict[str, Any] = {
+        "maxStopsCount": 0,
+        "enableSelfTransfer": False,
+        "carriers": [cfg.eva_carrier_code],
+        "allowReturnFromDifferentCity": False,
+        "allowChangeInboundSource": False,
+    }
+
+    tasks: list[tuple[str, list[str], dict[str, Any]]] = []
+    for hub in cfg.eva_europe_nonstop_hubs:
+        tasks.append(
+            (
+                f"eva_{hub.lower()}_rt",
+                [f"Station:airport:{hub}"],
+                {
+                    **common_filt,
+                    "limit": 60,
+                    "allowReturnToDifferentCity": False,
+                    "allowChangeInboundDestination": False,
+                },
+            )
+        )
+
+    # Combined Europe open-jaw pass (e.g. MXP -> TPE, TPE -> VIE) across all EVA Europe gateways
+    tasks.append(
+        (
+            "eva_eu_openjaw",
+            all_eu_ids,
+            {
+                **common_filt,
+                "limit": 80,
+                "allowReturnToDifferentCity": True,
+                "allowChangeInboundDestination": True,
+            },
+        )
+    )
+
+    all_raw: list[RawItinerary] = []
+    errors: list[str] = []
+    pass_counts: dict[str, int] = {}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futs = [
+            pool.submit(
+                _fetch_return_pass,
+                lbl,
+                out_start,
+                out_end,
+                in_start,
+                in_end,
+                flt,
+                "PRICE",
+                cfg,
+                source_ids=src_ids,
+                dest_ids=tpe_ids,
+                provider_prefix="kiwi_eva_eu",
+            )
+            for (lbl, src_ids, flt) in tasks
+        ]
+        for fut in as_completed(futs):
+            lbl, res, err = fut.result()
+            pass_counts[lbl] = len(res)
+            if err:
+                errors.append(f"{lbl}: {err}")
+            all_raw.extend(res)
+
+    meta = {
+        "provider": "kiwi_eva_europe_direct",
+        "status": "ok" if all_raw else ("error" if errors else "empty"),
+        "carrier": cfg.eva_carrier_code,
+        "europe_hubs": list(cfg.eva_europe_airports),
+        "destination": cfg.eva_europe_dest_airport,
+        "raw_candidates_fetched": len(all_raw),
         "pass_counts": pass_counts,
         "errors": errors,
     }

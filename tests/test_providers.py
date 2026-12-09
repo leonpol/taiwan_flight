@@ -68,3 +68,43 @@ def test_google_flights_parser_detects_consent_wall() -> None:
     secs, err = _parse_gf_oneway_html(consent_html, "https://www.google.com/travel/flights", True)
     assert secs == []
     assert err == "google_consent_wall"
+
+
+def test_kiwi_filter_omits_stopover_filters_for_nonstop() -> None:
+    filt = _build_kiwi_filter(
+        {"allowReturnFromDifferentCity": False},
+        {"maxStopsCount": 0, "carriers": ["BR"]},
+        DEFAULT_CONFIG,
+    )
+    assert filt["maxStopsCount"] == 0
+    assert filt["carriers"] == ["BR"]
+    assert "excludeStopoverCountries" not in filt
+    assert "stopoverCountries" not in filt
+
+
+def test_build_google_flights_url_supports_europe_origin_and_open_jaw() -> None:
+    from providers.google_flights import build_google_flights_url
+
+    rt_url = build_google_flights_url(
+        out_date="2027-10-09",
+        in_date="2027-10-24",
+        out_dest="TPE",
+        in_orig="TPE",
+        origin="MUC",
+        return_dest="MUC",
+        max_stops=0,
+        airlines=["BR"],
+    )
+    oj_url = build_google_flights_url(
+        out_date="2027-10-06",
+        in_date="2027-10-24",
+        out_dest="TPE",
+        in_orig="TPE",
+        origin="MXP",
+        return_dest="VIE",
+        max_stops=0,
+        airlines=["BR"],
+    )
+    assert rt_url.startswith("https://www.google.com/travel/flights/search?tfs=")
+    assert oj_url.startswith("https://www.google.com/travel/flights/search?tfs=")
+    assert rt_url != oj_url

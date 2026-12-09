@@ -64,3 +64,38 @@ def test_format_telegram_message_renders_valid_html_and_links() -> None:
     assert "TLV→BKK→TPE" in msg
     assert "Book</a>" in msg
     assert "Google Flights</a>" in msg
+
+
+def test_format_telegram_message_includes_eva_europe_direct() -> None:
+    snap = _sample_snapshot(1720, None)
+    snap["summary"]["eva_europe_direct_count"] = 1
+    snap["summary"]["min_eva_europe_direct_price_usd"] = 1158
+    snap["eva_europe_direct"] = [
+        {
+            "price_usd": 1158,
+            "price_delta_usd": -42,
+            "outbound_date": "2027-10-09",
+            "inbound_date": "2027-10-24",
+            "taiwan_arrival_airport": "TPE",
+            "taiwan_departure_airport": "TPE",
+            "badges": ["EVA Air Direct", "Munich Nonstop", "Single Airline Ticket"],
+            "booking_url": "https://www.kiwi.com/en/booking/?eva=true",
+            "outbound": {
+                "segments": [
+                    {"carrier_code": "BR", "flight_number": "72", "origin_code": "MUC", "dest_code": "TPE"},
+                ]
+            },
+            "inbound": {
+                "segments": [
+                    {"carrier_code": "BR", "flight_number": "71", "origin_code": "TPE", "dest_code": "MUC"},
+                ]
+            },
+        }
+    ]
+    msg = format_telegram_message(snap, [], is_test=False)
+    assert "EVA EU→TPE: <b>$1158</b>" in msg
+    assert "EVA Air Direct (Europe ↔ TPE):" in msg
+    assert "MUC→TPE" in msg
+    assert "BR72" in msg
+    assert "TPE→MUC" in msg
+    assert "BR71" in msg

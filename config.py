@@ -17,6 +17,10 @@ class SearchConfig:
     # Origin and destinations (Requirement 2 & 8)
     origin_airport: str = "TLV"
     taiwan_airports: tuple[str, ...] = ("TPE", "TSA", "KHH", "RMQ")
+    eva_carrier_code: str = "BR"
+    eva_europe_airports: tuple[str, ...] = ("MUC", "CDG", "MXP", "VIE", "AMS", "LHR")
+    eva_europe_nonstop_hubs: tuple[str, ...] = ("MUC", "CDG", "MXP", "VIE")
+    eva_europe_dest_airport: str = "TPE"
     passengers_adults: int = 1
     cabin_class: str = "ECONOMY"
     currency: str = "USD"

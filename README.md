@@ -15,7 +15,8 @@ Airline GDS systems (Amadeus, Sabre, Travelport) and carrier revenue-management 
    - **4.0–6.0h (Acceptable)**: Benchmarked directly against the lowest `2–4h` fare; `≥4h` self-transfers are permitted and flagged.
    - **8.0–10.0h (Daytime Quick City Explore)** & **18.0–20.0h (Overnight Explore + Sleep in East Europe / `HKG` / `BKK`/`DMK`)**: Highlighted and ranked ahead of generic long layovers.
    - **Long Layovers up to 28.0h**: Accepted at any non-blocked hub (excluding Turkey, Persian Gulf, and landside-restricted self-transfer airports such as `KUL`/`CGK`).
-4. **100% Real Data**: Queries live airline/OTA inventory via Kiwi's Umbrella GraphQL engine (multi-pass round-trip, hub-targeted, per-date, and independent one-way sector pairing up to 28h layovers) plus Google Flights' live protobuf engine with SOCS consent cookie support (automatically unlocking return-window fares as `2027-10-22..24` enters Google's 330-day calendar on `2026-11-26..28`).
+4. **Direct EVA Air (Europe ↔ `TPE`)**: Also tracks nonstop EVA Air (`BR`) round-trip and Europe open-jaw flights from European gateways (`MUC`, `CDG`, `MXP`, `VIE`, `AMS`, `LHR`) to Taipei (`TPE`) on the exact same travel dates (`2027-10-03..09` → `2027-10-22..24`).
+5. **100% Real Data**: Queries live airline/OTA inventory via Kiwi's Umbrella GraphQL engine (multi-pass round-trip, hub-targeted, per-date, independent one-way sector pairing up to 28h layovers, and nonstop EVA Europe ↔ TPE passes) plus Google Flights' live protobuf engine with SOCS consent cookie support.
 
 ## Quick Start
 

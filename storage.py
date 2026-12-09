@@ -114,15 +114,18 @@ class FlightHistoryStore:
         evaluated: list[EvaluatedItinerary],
         provider_meta: dict[str, Any],
         schedule_info: dict[str, Any],
+        eva_europe_direct: list[EvaluatedItinerary] | None = None,
     ) -> dict[str, Any]:
         strict_ideal = [x for x in evaluated if x.tier == "STRICT_IDEAL"]
         strict_acc = [x for x in evaluated if x.tier == "STRICT_ACCEPTABLE"]
         watchlist = [x for x in evaluated if x.tier == "WATCHLIST"]
         strict_all = [x for x in evaluated if x.tier in ("STRICT_IDEAL", "STRICT_ACCEPTABLE")]
+        eva_list = list(eva_europe_direct or [])
 
         min_strict = min((x.price_usd for x in strict_all), default=None)
         min_ideal = min((x.price_usd for x in strict_ideal), default=None)
         min_acc = min((x.price_usd for x in strict_acc), default=None)
+        min_eva_eu = min((x.price_usd for x in eva_list), default=None)
 
         with self._connect() as conn:
             cur = conn.execute(
@@ -164,7 +167,7 @@ class FlightHistoryStore:
                     it.taiwan_departure_airport,
                     json.dumps(it.to_dict()),
                 )
-                for it in evaluated[:80]
+                for it in evaluated[:80] + eva_list[:40]
             ]
             conn.executemany(
                 """
@@ -192,11 +195,14 @@ class FlightHistoryStore:
                 "min_strict_price_usd": min_strict,
                 "min_ideal_price_usd": min_ideal,
                 "min_acceptable_price_usd": min_acc,
+                "eva_europe_direct_count": len(eva_list),
+                "min_eva_europe_direct_price_usd": min_eva_eu,
             },
             "providers": provider_meta,
             "daily_trend": trend,
             "strict_matches": [it.to_dict() for it in strict_all[:40]],
             "watchlist_matches": [it.to_dict() for it in watchlist[:25]],
+            "eva_europe_direct": [it.to_dict() for it in eva_list[:40]],
         }
 
         serialized = json.dumps(snapshot, indent=2)

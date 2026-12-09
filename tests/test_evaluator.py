@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from evaluator import evaluate_itineraries, evaluate_layover, evaluate_sector
+from evaluator import evaluate_eva_europe_direct, evaluate_itineraries, evaluate_layover, evaluate_sector
 from models import FlightSector, FlightSegment, RawItinerary
 
 
@@ -241,3 +241,56 @@ def test_outbound_window_includes_oct_3_and_4() -> None:
         ]
     )
     assert sorted(e.outbound_date for e in evaluated) == ["2027-10-03", "2027-10-04"]
+
+
+def test_evaluate_eva_europe_direct_filters_carrier_nonstop_and_dates() -> None:
+    def _direct(orig: str, ret_dest: str, out_d: str, in_d: str, carrier: str, price: int) -> RawItinerary:
+        return RawItinerary(
+            source_provider="kiwi_eva_eu:test",
+            price_usd=price,
+            pnr_count=1,
+            ticket_structure="single_ticket",
+            outbound=FlightSector(
+                segments=[_seg(orig, "TPE", f"{out_d}T12:00:00", f"{out_d}T23:55:00", carrier, "72")],
+                total_duration_minutes=715,
+            ),
+            inbound=FlightSector(
+                segments=[_seg("TPE", ret_dest, f"{in_d}T23:25:00", f"{in_d}T07:00:00", carrier, "71")],
+                total_duration_minutes=780,
+            ),
+        )
+
+    valid_muc = _direct("MUC", "MUC", "2027-10-09", "2027-10-24", "BR", 1158)
+    valid_open_jaw = _direct("MXP", "VIE", "2027-10-03", "2027-10-22", "BR", 1373)
+    wrong_carrier = _direct("MXP", "MXP", "2027-10-05", "2027-10-23", "CI", 999)
+    wrong_date = _direct("CDG", "CDG", "2027-10-02", "2027-10-24", "BR", 1050)
+    one_stop_eva = RawItinerary(
+        source_provider="kiwi_eva_eu:test",
+        price_usd=1090,
+        pnr_count=1,
+        ticket_structure="single_ticket",
+        outbound=FlightSector(
+            segments=[
+                _seg("AMS", "BKK", "2027-10-05T21:00:00", "2027-10-06T13:00:00", "BR", "76"),
+                _seg("BKK", "TPE", "2027-10-06T15:00:00", "2027-10-06T19:45:00", "BR", "76", lv_min=120),
+            ],
+            total_duration_minutes=1005,
+        ),
+        inbound=FlightSector(
+            segments=[_seg("TPE", "MUC", "2027-10-24T23:25:00", "2027-10-25T07:00:00", "BR", "71")],
+            total_duration_minutes=780,
+        ),
+    )
+
+    res = evaluate_eva_europe_direct(
+        [valid_muc, valid_open_jaw, wrong_carrier, wrong_date, one_stop_eva],
+        previous_prices={valid_muc.route_fingerprint(): 1210},
+    )
+    assert len(res) == 2
+    assert res[0].price_usd == 1158
+    assert res[0].tier == "EVA_EUROPE_DIRECT"
+    assert res[0].price_delta_usd == -52
+    assert "EVA Air Direct" in res[0].badges
+    assert "Munich Nonstop" in res[0].badges
+    assert res[1].price_usd == 1373
+    assert "Europe Open-Jaw (MXP / VIE)" in res[1].badges

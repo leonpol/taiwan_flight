@@ -12,6 +12,16 @@ TAIWAN_AIRPORTS: dict[str, str] = {
     "RMQ": "Taichung",
 }
 
+# EVA Air (BR) European gateways to Taipei (TPE)
+EVA_EUROPE_AIRPORTS: dict[str, str] = {
+    "MUC": "Munich",
+    "CDG": "Paris (CDG)",
+    "MXP": "Milan (Malpensa)",
+    "VIE": "Vienna",
+    "AMS": "Amsterdam",
+    "LHR": "London (Heathrow)",
+}
+
 # Requirement 4: Strict blocklist — No layovers in Turkey or the Persian Gulf
 BLOCKED_COUNTRIES: frozenset[str] = frozenset(
     {
