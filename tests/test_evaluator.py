@@ -261,9 +261,11 @@ def test_evaluate_eva_europe_direct_filters_carrier_nonstop_and_dates() -> None:
         )
 
     valid_muc = _direct("MUC", "MUC", "2027-10-09", "2027-10-24", "BR", 1158)
-    valid_open_jaw = _direct("MXP", "VIE", "2027-10-03", "2027-10-22", "BR", 1373)
+    valid_vie_oct20 = _direct("VIE", "VIE", "2027-10-04", "2027-10-20", "BR", 960)
+    valid_open_jaw = _direct("MXP", "VIE", "2027-10-03", "2027-10-19", "BR", 1373)
     wrong_carrier = _direct("MXP", "MXP", "2027-10-05", "2027-10-23", "CI", 999)
-    wrong_date = _direct("CDG", "CDG", "2027-10-02", "2027-10-24", "BR", 1050)
+    wrong_out_date = _direct("CDG", "CDG", "2027-10-02", "2027-10-24", "BR", 1050)
+    wrong_in_date = _direct("VIE", "VIE", "2027-10-04", "2027-10-18", "BR", 900)
     one_stop_eva = RawItinerary(
         source_provider="kiwi_eva_eu:test",
         price_usd=1090,
@@ -283,14 +285,17 @@ def test_evaluate_eva_europe_direct_filters_carrier_nonstop_and_dates() -> None:
     )
 
     res = evaluate_eva_europe_direct(
-        [valid_muc, valid_open_jaw, wrong_carrier, wrong_date, one_stop_eva],
+        [valid_muc, valid_vie_oct20, valid_open_jaw, wrong_carrier, wrong_out_date, wrong_in_date, one_stop_eva],
         previous_prices={valid_muc.route_fingerprint(): 1210},
     )
-    assert len(res) == 2
-    assert res[0].price_usd == 1158
-    assert res[0].tier == "EVA_EUROPE_DIRECT"
-    assert res[0].price_delta_usd == -52
-    assert "EVA Air Direct" in res[0].badges
-    assert "Munich Nonstop" in res[0].badges
-    assert res[1].price_usd == 1373
-    assert "Europe Open-Jaw (MXP / VIE)" in res[1].badges
+    assert len(res) == 3
+    assert res[0].price_usd == 960
+    assert res[0].inbound_date == "2027-10-20"
+    assert res[1].price_usd == 1158
+    assert res[1].tier == "EVA_EUROPE_DIRECT"
+    assert res[1].price_delta_usd == -52
+    assert "EVA Air Direct" in res[1].badges
+    assert "Munich Nonstop" in res[1].badges
+    assert res[2].price_usd == 1373
+    assert res[2].inbound_date == "2027-10-19"
+    assert "Europe Open-Jaw (MXP / VIE)" in res[2].badges

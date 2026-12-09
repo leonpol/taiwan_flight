@@ -655,7 +655,7 @@ def evaluate_eva_europe_direct(
         if in_orig != tpe or in_dest not in eu_airports:
             continue
 
-        # Enforce same travel window (Oct 3-9 outbound, Oct 22-24 return)
+        # Enforce same travel window (Oct 3-9 outbound, Oct 19-24 return)
         out_dep_date = _parse_local(raw.outbound.departure_local).date()
         in_dep_date = _parse_local(raw.inbound.departure_local).date()
         in_arr_date = _parse_local(raw.inbound.arrival_local).date()

@@ -108,3 +108,58 @@ def test_build_google_flights_url_supports_europe_origin_and_open_jaw() -> None:
     assert rt_url.startswith("https://www.google.com/travel/flights/search?tfs=")
     assert oj_url.startswith("https://www.google.com/travel/flights/search?tfs=")
     assert rt_url != oj_url
+
+
+def test_select_eva_rt_pairs_includes_vie_oct4_to_oct20() -> None:
+    from datetime import date
+    from providers.google_flights import _select_eva_rt_pairs
+
+    pairs = _select_eva_rt_pairs(DEFAULT_CONFIG, today=date(2026, 12, 9))
+    assert ("VIE", "2027-10-04", "2027-10-20") in pairs
+    assert ("MUC", "2027-10-09", "2027-10-24") in pairs
+    # Every selected pair stays compact for Google Flights rate limits
+    assert len(pairs) <= 45
+
+
+def test_query_gf_roundtrip_eva_builds_single_ticket_itinerary() -> None:
+    from models import FlightSector, FlightSegment
+    from providers.google_flights import _query_gf_roundtrip_eva
+
+    out_seg = FlightSegment(
+        carrier_code="BR",
+        carrier_name="EVA Air",
+        flight_number="66",
+        operating_carrier="BR",
+        origin_code="VIE",
+        origin_name="Vienna",
+        origin_city="Vienna",
+        origin_country="AT",
+        dest_code="TPE",
+        dest_name="Taipei Taoyuan",
+        dest_city="Taipei Taoyuan",
+        dest_country="TW",
+        departure_local="2027-10-04T12:30:00",
+        arrival_local="2027-10-05T06:30:00",
+        duration_minutes=720,
+    )
+    out_sec = FlightSector(segments=[out_seg], total_duration_minutes=720)
+
+    with (
+        patch("providers.google_flights.fetch_flights_html", return_value="<html></html>"),
+        patch(
+            "providers.google_flights._parse_gf_oneway_html",
+            return_value=([(960, 1, out_sec, "https://www.google.com/travel/flights/search?tfs=rt")], None),
+        ),
+    ):
+        _lbl, items, err = _query_gf_roundtrip_eva("VIE", "2027-10-04", "2027-10-20", DEFAULT_CONFIG)
+
+    assert err is None
+    assert len(items) == 1
+    it = items[0]
+    assert it.source_provider == "google_flights_eva_eu_rt"
+    assert it.price_usd == 960
+    assert it.pnr_count == 1
+    assert it.ticket_structure == "single_ticket"
+    assert it.inbound.segments[0].carrier_code == "BR"
+    assert it.inbound.segments[0].flight_number == "65"
+    assert it.inbound.segments[0].departure_local.startswith("2027-10-20")
