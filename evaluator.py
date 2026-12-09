@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 
 from airports import (
     AIRPORT_CITY_PROFILES,
+    EVA_EUROPE_AIRPORTS,
     OVERNIGHT_18_20H_AIRPORTS,
     TAIWAN_AIRPORTS,
     is_blocked_station,
@@ -610,3 +611,112 @@ def evaluate_itineraries(
 
     preliminary.sort(key=lambda x: (0 if x.tier != "WATCHLIST" else 1, x.score, x.price_usd))
     return preliminary
+
+
+def evaluate_eva_europe_direct(
+    raw_list: list[RawItinerary],
+    previous_prices: dict[str, int] | None = None,
+    cfg: SearchConfig = DEFAULT_CONFIG,
+) -> list[EvaluatedItinerary]:
+    """Deduplicate, validate, and rank nonstop EVA Air (BR) Europe <-> TPE flights on the same travel dates."""
+    previous_prices = previous_prices or {}
+    eva_code = cfg.eva_carrier_code.upper()
+    eu_airports = {c.upper() for c in cfg.eva_europe_airports}
+    tpe = cfg.eva_europe_dest_airport.upper()
+
+    dedup: dict[str, RawItinerary] = {}
+    for raw in raw_list:
+        fp = raw.route_fingerprint()
+        if fp not in dedup or raw.price_usd < dedup[fp].price_usd:
+            dedup[fp] = raw
+
+    evaluated: list[EvaluatedItinerary] = []
+    for fp, raw in dedup.items():
+        # Strictly nonstop (direct) on both outbound and inbound
+        if len(raw.outbound.segments) != 1 or len(raw.inbound.segments) != 1:
+            continue
+
+        out_seg = raw.outbound.segments[0]
+        in_seg = raw.inbound.segments[0]
+
+        # Must be EVA Air (BR)
+        out_is_eva = out_seg.carrier_code.upper() == eva_code or out_seg.operating_carrier.upper() == eva_code
+        in_is_eva = in_seg.carrier_code.upper() == eva_code or in_seg.operating_carrier.upper() == eva_code
+        if not (out_is_eva and in_is_eva):
+            continue
+
+        # Must be Europe gateway <-> TPE
+        out_orig = out_seg.origin_code.upper()
+        out_dest = out_seg.dest_code.upper()
+        in_orig = in_seg.origin_code.upper()
+        in_dest = in_seg.dest_code.upper()
+        if out_orig not in eu_airports or out_dest != tpe:
+            continue
+        if in_orig != tpe or in_dest not in eu_airports:
+            continue
+
+        # Enforce same travel window (Oct 3-9 outbound, Oct 22-24 return)
+        out_dep_date = _parse_local(raw.outbound.departure_local).date()
+        in_dep_date = _parse_local(raw.inbound.departure_local).date()
+        in_arr_date = _parse_local(raw.inbound.arrival_local).date()
+        if not (cfg.outbound_start <= out_dep_date <= cfg.outbound_end):
+            continue
+        if not (cfg.inbound_start <= in_dep_date <= cfg.inbound_end):
+            continue
+
+        is_eu_open_jaw = out_orig != in_dest
+        hub_label = EVA_EUROPE_AIRPORTS.get(out_orig, out_orig)
+        badges = ["EVA Air Direct"]
+        if is_eu_open_jaw:
+            badges.append(f"Europe Open-Jaw ({out_orig} / {in_dest})")
+        else:
+            badges.append(f"{hub_label} Nonstop")
+
+        if raw.pnr_count == 1 and raw.ticket_structure == "single_ticket":
+            badges.append("Single Airline Ticket")
+        else:
+            badges.append("2 Separate One-Ways")
+
+        prev_price = previous_prices.get(fp)
+        delta = (raw.price_usd - prev_price) if prev_price is not None else None
+        score = round(raw.price_usd + (25.0 if is_eu_open_jaw else 0.0), 1)
+        summary_note = (
+            f"EVA Air nonstop {out_seg.carrier_code}{out_seg.flight_number} ({out_orig}→{tpe}) & "
+            f"{in_seg.carrier_code}{in_seg.flight_number} ({tpe}→{in_dest})"
+        )
+
+        evaluated.append(
+            EvaluatedItinerary(
+                fingerprint=fp,
+                source_provider=raw.source_provider,
+                price_usd=raw.price_usd,
+                pnr_count=raw.pnr_count,
+                ticket_structure=raw.ticket_structure,
+                is_open_jaw_taiwan=False,
+                taiwan_arrival_airport=out_dest,
+                taiwan_departure_airport=in_orig,
+                outbound_date=out_dep_date.isoformat(),
+                inbound_date=in_dep_date.isoformat(),
+                inbound_arrival_tlv_date=in_arr_date.isoformat(),
+                outbound=raw.outbound,
+                inbound=raw.inbound,
+                outbound_layovers=[],
+                inbound_layovers=[],
+                tier="EVA_EUROPE_DIRECT",
+                score=score,
+                badges=badges,
+                summary_note=summary_note,
+                booking_url=raw.booking_url,
+                inbound_booking_url=raw.inbound_booking_url,
+                previous_price_usd=prev_price,
+                price_delta_usd=delta,
+            )
+        )
+
+    if evaluated:
+        min_eva = min(it.price_usd for it in evaluated)
+        outlier_cap = max(3500, int(min_eva * 2.2))
+        evaluated = [it for it in evaluated if it.price_usd <= outlier_cap]
+
+    evaluated.sort(key=lambda x: (x.score, x.price_usd))
+    return evaluated

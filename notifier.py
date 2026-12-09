@@ -121,9 +121,11 @@ def format_telegram_message(
 
     min_strict = s.get("min_strict_price_usd")
     min_ideal = s.get("min_ideal_price_usd")
+    min_eva_eu = s.get("min_eva_europe_direct_price_usd")
+    eva_summary = f" | EVA EU→TPE: <b>${min_eva_eu}</b>" if min_eva_eu else ""
     lines.append(
         f"\n<b>Summary:</b> {s.get('strict_total_count', 0)} strict matches "
-        f"(Best: <b>${min_strict if min_strict else '—'}</b> | Ideal 2–4h: <b>${min_ideal if min_ideal else '—'}</b>)"
+        f"(Best: <b>${min_strict if min_strict else '—'}</b> | Ideal 2–4h: <b>${min_ideal if min_ideal else '—'}</b>{eva_summary})"
     )
 
     for idx, it in enumerate(strict[:3], 1):
@@ -145,6 +147,8 @@ def format_telegram_message(
             in_date=it["inbound_date"],
             out_dest=it["taiwan_arrival_airport"],
             in_orig=it["taiwan_departure_airport"],
+            origin=it["outbound"]["segments"][0]["origin_code"],
+            return_dest=it["inbound"]["segments"][-1]["dest_code"],
         )
         link_parts: list[str] = []
         if it.get("booking_url"):
@@ -160,6 +164,43 @@ def format_telegram_message(
             f"  Ret: <code>{html.escape(in_chain)}</code> ({html.escape(in_lv or 'direct')})\n"
             f"  <i>{badges_str}</i>" + (f" — {links_str}" if links_str else "")
         )
+
+    eva_direct = snapshot.get("eva_europe_direct") or []
+    if eva_direct:
+        lines.append("\n<b>EVA Air Direct (Europe ↔ TPE):</b>")
+        for idx, it in enumerate(eva_direct[:3], 1):
+            out_seg = it["outbound"]["segments"][0]
+            in_seg = it["inbound"]["segments"][0]
+            out_flt = f"{out_seg.get('carrier_code', '')}{out_seg.get('flight_number', '')}"
+            in_flt = f"{in_seg.get('carrier_code', '')}{in_seg.get('flight_number', '')}"
+            out_chain = f"{out_seg['origin_code']}→{out_seg['dest_code']}"
+            in_chain = f"{in_seg['origin_code']}→{in_seg['dest_code']}"
+            delta = it.get("price_delta_usd")
+            delta_txt = f" ({'+' if delta > 0 else ''}${delta})" if delta else ""
+
+            gf_url = it.get("google_flights_url") or build_google_flights_url(
+                out_date=it["outbound_date"],
+                in_date=it["inbound_date"],
+                out_dest=out_seg["dest_code"],
+                in_orig=in_seg["origin_code"],
+                origin=out_seg["origin_code"],
+                return_dest=in_seg["dest_code"],
+                max_stops=0,
+                airlines=[cfg.eva_carrier_code],
+            )
+            link_parts = []
+            if it.get("booking_url"):
+                link_parts.append(f'<a href="{html.escape(it["booking_url"], quote=True)}">Book</a>')
+            if gf_url:
+                link_parts.append(f'<a href="{html.escape(gf_url, quote=True)}">Google Flights</a>')
+            links_str = " · ".join(link_parts)
+
+            lines.append(
+                f"<b>{idx}. ${it['price_usd']}{html.escape(delta_txt)}</b> · {html.escape(it['outbound_date'])} → {html.escape(it['inbound_date'])}\n"
+                f"  <code>{html.escape(out_chain)}</code> ({html.escape(out_flt)}) / "
+                f"<code>{html.escape(in_chain)}</code> ({html.escape(in_flt)})"
+                + (f" — {links_str}" if links_str else "")
+            )
 
     gf_horizon = ((snapshot.get("providers") or {}).get("google_flights") or {}).get("google_flights_return_unlocks_on")
     if gf_horizon:

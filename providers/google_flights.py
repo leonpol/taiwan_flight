@@ -59,32 +59,36 @@ def build_google_flights_url(
     in_orig: str,
     origin: str = "TLV",
     currency: str = "USD",
+    return_dest: str | None = None,
+    max_stops: int | None = None,
+    airlines: list[str] | None = None,
 ) -> str:
     """Build a direct clickable Google Flights round-trip or open-jaw multi-city URL."""
-    if out_dest == in_orig:
-        q = create_query(
-            flights=[
-                FlightQuery(date=out_date, from_airport=origin, to_airport=out_dest),
-                FlightQuery(date=in_date, from_airport=in_orig, to_airport=origin),
-            ],
-            seat="economy",
-            trip="round-trip",
-            passengers=Passengers(adults=1),
-            currency=currency,
-            language="en",
-        )
-    else:
-        q = create_query(
-            flights=[
-                FlightQuery(date=out_date, from_airport=origin, to_airport=out_dest),
-                FlightQuery(date=in_date, from_airport=in_orig, to_airport=origin),
-            ],
-            seat="economy",
-            trip="multi-city",
-            passengers=Passengers(adults=1),
-            currency=currency,
-            language="en",
-        )
+    ret_dest = return_dest or origin
+    trip = "round-trip" if (out_dest == in_orig and origin == ret_dest) else "multi-city"
+    q = create_query(
+        flights=[
+            FlightQuery(
+                date=out_date,
+                from_airport=origin,
+                to_airport=out_dest,
+                max_stops=max_stops,
+                airlines=airlines,
+            ),
+            FlightQuery(
+                date=in_date,
+                from_airport=in_orig,
+                to_airport=ret_dest,
+                max_stops=max_stops,
+                airlines=airlines,
+            ),
+        ],
+        seat="economy",
+        trip=trip,
+        passengers=Passengers(adults=1),
+        currency=currency,
+        language="en",
+    )
     return q.url()
 
 
@@ -205,11 +209,22 @@ def _query_gf_oneway(
     dest: str,
     hide_self_transfer: bool,
     cfg: SearchConfig,
+    *,
+    max_stops: int = 2,
+    airlines: list[str] | None = None,
 ) -> tuple[str, list[tuple[int, int, FlightSector, str]], str | None]:
     label = f"{orig}>{dest}@{dep_date}{'_single' if hide_self_transfer else '_all'}"
     try:
         q = create_query(
-            flights=[FlightQuery(date=dep_date, from_airport=orig, to_airport=dest, max_stops=2)],
+            flights=[
+                FlightQuery(
+                    date=dep_date,
+                    from_airport=orig,
+                    to_airport=dest,
+                    max_stops=max_stops,
+                    airlines=airlines,
+                )
+            ],
             seat="economy",
             trip="one-way",
             passengers=Passengers(adults=cfg.passengers_adults),
@@ -316,6 +331,96 @@ def fetch_google_flights_itineraries(
         "google_flights_return_unlocks_on": in_unlock_date.isoformat(),
         "google_flights_full_window_unlocks_on": full_unlock_date.isoformat(),
         "horizon_note": horizon_status,
+        "outbound_candidates": len(out_secs),
+        "inbound_candidates": len(in_secs),
+        "paired_itineraries": len(paired),
+        "notes": notes[:5],
+    }
+    return paired, meta
+
+
+def fetch_google_flights_eva_europe_direct(
+    cfg: SearchConfig = DEFAULT_CONFIG,
+    today: date | None = None,
+) -> tuple[list[RawItinerary], dict[str, Any]]:
+    """Query Google Flights for nonstop EVA Air (BR) Europe <-> TPE sectors inside the 330-day window."""
+    today = today or date.today()
+    tpe = cfg.eva_europe_dest_airport
+    eva = cfg.eva_carrier_code
+
+    tasks: list[tuple[str, str, str]] = []
+    cur = cfg.outbound_start
+    while cur <= cfg.outbound_end:
+        if (cur - today).days <= GOOGLE_FLIGHTS_MAX_ADVANCE_DAYS:
+            for hub in cfg.eva_europe_nonstop_hubs:
+                tasks.append((cur.isoformat(), hub, tpe))
+        cur += timedelta(days=1)
+
+    cur_in = cfg.inbound_start
+    while cur_in <= cfg.inbound_end:
+        if (cur_in - today).days <= GOOGLE_FLIGHTS_MAX_ADVANCE_DAYS:
+            for hub in cfg.eva_europe_nonstop_hubs:
+                tasks.append((cur_in.isoformat(), tpe, hub))
+        cur_in += timedelta(days=1)
+
+    out_secs: list[tuple[int, int, FlightSector, str]] = []
+    in_secs: list[tuple[int, int, FlightSector, str]] = []
+    notes: list[str] = []
+
+    if tasks:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futs = [
+                pool.submit(
+                    _query_gf_oneway,
+                    d_str,
+                    orig,
+                    dst,
+                    True,
+                    cfg,
+                    max_stops=0,
+                    airlines=[eva],
+                )
+                for (d_str, orig, dst) in tasks
+            ]
+            for fut in as_completed(futs):
+                lbl, secs, err = fut.result()
+                if err and err not in ("outside_330d_google_horizon",):
+                    notes.append(f"{lbl}: {err}")
+                direct_eva = [
+                    x
+                    for x in secs
+                    if len(x[2].segments) == 1
+                    and (
+                        x[2].segments[0].carrier_code.upper() == eva.upper()
+                        or x[2].segments[0].operating_carrier.upper() == eva.upper()
+                    )
+                ]
+                if lbl.startswith(f"{tpe}>"):
+                    in_secs.extend(direct_eva)
+                else:
+                    out_secs.extend(direct_eva)
+
+    paired: list[RawItinerary] = []
+    for o_price, o_pnr, o_sec, o_url in sorted(out_secs, key=lambda x: x[0])[:16]:
+        for i_price, i_pnr, i_sec, i_url in sorted(in_secs, key=lambda x: x[0])[:16]:
+            paired.append(
+                RawItinerary(
+                    source_provider="google_flights_eva_eu",
+                    price_usd=o_price + i_price,
+                    pnr_count=o_pnr + i_pnr,
+                    ticket_structure="split_outbound_inbound",
+                    outbound=o_sec,
+                    inbound=i_sec,
+                    booking_url=o_url,
+                    inbound_booking_url=i_url,
+                )
+            )
+
+    meta = {
+        "provider": "google_flights_eva_europe_direct",
+        "status": "ok" if paired else "no_pairs_yet",
+        "carrier": eva,
+        "europe_hubs": list(cfg.eva_europe_nonstop_hubs),
         "outbound_candidates": len(out_secs),
         "inbound_candidates": len(in_secs),
         "paired_itineraries": len(paired),

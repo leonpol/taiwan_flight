@@ -15,15 +15,21 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from config import DEFAULT_CONFIG, REPORTS_DIR, SearchConfig
-from evaluator import evaluate_itineraries
+from evaluator import evaluate_eva_europe_direct, evaluate_itineraries
 from notifier import (
     discover_chat_id,
     load_telegram_credentials,
     save_telegram_credentials,
     send_telegram_notification,
 )
-from providers.google_flights import fetch_google_flights_itineraries
-from providers.kiwi_graphql import fetch_kiwi_itineraries
+from providers.google_flights import (
+    fetch_google_flights_eva_europe_direct,
+    fetch_google_flights_itineraries,
+)
+from providers.kiwi_graphql import (
+    fetch_kiwi_eva_europe_direct,
+    fetch_kiwi_itineraries,
+)
 from report_generator import generate_html_dashboard, generate_markdown_report
 from storage import FlightHistoryStore
 
@@ -58,7 +64,7 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
         next_run = compute_next_run(now_local, cfg)
 
         log.info(
-            "Starting live flight check for TLV <-> Taiwan (%s..%s -> %s..%s)",
+            "Starting live flight check for TLV <-> Taiwan + EVA Europe -> TPE (%s..%s -> %s..%s)",
             cfg.outbound_start,
             cfg.outbound_end,
             cfg.inbound_start,
@@ -70,9 +76,13 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
 
         kiwi_raw, kiwi_meta = fetch_kiwi_itineraries(cfg)
         gf_raw, gf_meta = fetch_google_flights_itineraries(cfg, today=now_local.date())
+        eva_kiwi_raw, eva_kiwi_meta = fetch_kiwi_eva_europe_direct(cfg)
+        eva_gf_raw, eva_gf_meta = fetch_google_flights_eva_europe_direct(cfg, today=now_local.date())
 
         combined_raw = kiwi_raw + gf_raw
         evaluated = evaluate_itineraries(combined_raw, previous_prices=prev_prices, cfg=cfg)
+        eva_combined_raw = eva_kiwi_raw + eva_gf_raw
+        eva_evaluated = evaluate_eva_europe_direct(eva_combined_raw, previous_prices=prev_prices, cfg=cfg)
 
         schedule_info = {
             "timezone": cfg.schedule_timezone,
@@ -89,9 +99,17 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
             run_date=now_local.date().isoformat(),
             checked_at_utc=now_utc.isoformat(),
             checked_at_local=now_local.isoformat(),
-            raw_candidates=len(combined_raw),
+            raw_candidates=len(combined_raw) + len(eva_combined_raw),
             evaluated=evaluated,
-            provider_meta={"kiwi": kiwi_meta, "google_flights": gf_meta},
+            eva_europe_direct=eva_evaluated,
+            provider_meta={
+                "kiwi": kiwi_meta,
+                "google_flights": gf_meta,
+                "eva_europe_direct": {
+                    "kiwi": eva_kiwi_meta,
+                    "google_flights": eva_gf_meta,
+                },
+            },
             schedule_info=schedule_info,
         )
 
@@ -102,13 +120,15 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
 
         s = snapshot["summary"]
         log.info(
-            "Check complete: scanned=%d strict=%d (ideal=%d, acceptable=%d) watchlist=%d best_strict=$%s telegram_sent=%s",
+            "Check complete: scanned=%d strict=%d (ideal=%d, acceptable=%d) watchlist=%d best_strict=$%s eva_eu_direct=%d best_eva_eu=$%s telegram_sent=%s",
             s["raw_candidates_scanned"],
             s["strict_total_count"],
             s["strict_ideal_count"],
             s["strict_acceptable_count"],
             s["watchlist_count"],
             s["min_strict_price_usd"],
+            s["eva_europe_direct_count"],
+            s["min_eva_europe_direct_price_usd"],
             notify_res.get("sent"),
         )
         log.info("Reports updated: %s | %s", md_path, html_path)

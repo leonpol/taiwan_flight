@@ -16,13 +16,20 @@ def _fmt_hm(minutes: int) -> str:
 
 
 def _enrich_with_gf_links(snapshot: dict[str, Any]) -> dict[str, Any]:
-    for key in ("strict_matches", "watchlist_matches"):
+    for key in ("strict_matches", "watchlist_matches", "eva_europe_direct"):
+        is_eva_eu = key == "eva_europe_direct"
         for it in snapshot.get(key, []):
+            out_origin = it["outbound"]["segments"][0]["origin_code"]
+            in_dest = it["inbound"]["segments"][-1]["dest_code"]
             it["google_flights_url"] = build_google_flights_url(
                 out_date=it["outbound_date"],
                 in_date=it["inbound_date"],
                 out_dest=it["taiwan_arrival_airport"],
                 in_orig=it["taiwan_departure_airport"],
+                origin=out_origin,
+                return_dest=in_dest,
+                max_stops=0 if is_eva_eu else None,
+                airlines=["BR"] if is_eva_eu else None,
             )
     return snapshot
 
@@ -35,15 +42,18 @@ def generate_markdown_report(snapshot: dict[str, Any], reports_dir: Path = REPOR
 
     s = snapshot["summary"]
     sched = snapshot["schedule"]
+    eva_count = s.get("eva_europe_direct_count", 0)
+    min_eva = s.get("min_eva_europe_direct_price_usd")
     lines: list[str] = [
         f"# TLV ↔ Taiwan Flight Price Report — {snapshot['run_date']}",
         "",
         f"- **Checked at:** `{snapshot['checked_at_local']}` (`{sched['timezone']}`)",
         f"- **Daily Schedule:** `{sched['daily_time']}` (`{sched['timezone']}`)",
-        f"- **Window:** Depart `TLV` **Oct 3–9, 2027** · Return from Taiwan (`TPE`/`TSA`/`KHH`/`RMQ`) **Oct 22–24, 2027** · 1 Adult Economy (`USD`)",
-        f"- **Candidates Scanned:** `{s['raw_candidates_scanned']}` real itineraries → **{s['strict_total_count']} strict matches** (`{s['strict_ideal_count']}` ideal 2–4h, `{s['strict_acceptable_count']}` acceptable 4–6h / explore / long ≤28h) + `{s['watchlist_count']}` near-miss watchlist",
-        f"- **Lowest Strict Fare Today:** `{('$' + str(s['min_strict_price_usd'])) if s['min_strict_price_usd'] else 'N/A'}` "
+        f"- **Window:** Depart `TLV` (or EVA Europe hubs) **Oct 3–9, 2027** · Return from Taiwan (`TPE`/`TSA`/`KHH`/`RMQ`) **Oct 22–24, 2027** · 1 Adult Economy (`USD`)",
+        f"- **Candidates Scanned:** `{s['raw_candidates_scanned']}` real itineraries → **{s['strict_total_count']} strict TLV matches** (`{s['strict_ideal_count']}` ideal 2–4h, `{s['strict_acceptable_count']}` acceptable 4–6h / explore / long ≤28h) + `{s['watchlist_count']}` near-miss watchlist + **{eva_count} EVA Air direct (Europe ↔ TPE)**",
+        f"- **Lowest Strict Fare Today (`TLV ↔ Taiwan`):** `{('$' + str(s['min_strict_price_usd'])) if s['min_strict_price_usd'] else 'N/A'}` "
         f"(Ideal 2–4h: `{('$' + str(s['min_ideal_price_usd'])) if s['min_ideal_price_usd'] else 'N/A'}`)",
+        f"- **Lowest EVA Air Direct (`Europe ↔ TPE`):** `{('$' + str(min_eva)) if min_eva else 'N/A'}` (`{eva_count}` nonstop options)",
         "",
     ]
 
@@ -52,7 +62,7 @@ def generate_markdown_report(snapshot: dict[str, Any], reports_dir: Path = REPOR
         lines.append(f"> **Schedule Horizon Note:** {gf_meta['horizon_note']}")
         lines.append("")
 
-    lines.append("## Top Strict Rule-Compliant Flights")
+    lines.append("## Top Strict Rule-Compliant Flights (TLV ↔ Taiwan)")
     lines.append("")
     strict = snapshot.get("strict_matches") or []
     if not strict:
@@ -82,6 +92,28 @@ def generate_markdown_report(snapshot: dict[str, Any], reports_dir: Path = REPOR
                 f"| {idx} | **\\${it['price_usd']}**{delta_str} | {it['outbound_date']} → {it['inbound_date']} | "
                 f"`{tw_pair}` | `{out_segs}` ({out_lvs or 'nonstop'}) | `{in_segs}` ({in_lvs or 'nonstop'}) | "
                 f"{', '.join(it['badges'])} |"
+            )
+
+    eva_direct = snapshot.get("eva_europe_direct") or []
+    if eva_direct:
+        lines.extend(["", "## EVA Air Direct Flights (Europe ↔ TPE)", ""])
+        lines.append("| # | Price (USD) | Dates | Europe Hub(s) | Outbound (Nonstop) | Inbound (Nonstop) | Notes |")
+        lines.append("|---:|---:|---|---|---|---|---|")
+        for idx, it in enumerate(eva_direct[:15], 1):
+            delta = it.get("price_delta_usd")
+            delta_str = f" ({'+' if delta > 0 else ''}${delta})" if delta else ""
+            out_sg = it["outbound"]["segments"][0]
+            in_sg = it["inbound"]["segments"][0]
+            eu_hubs = (
+                out_sg["origin_code"]
+                if out_sg["origin_code"] == in_sg["dest_code"]
+                else f"{out_sg['origin_code']} / {in_sg['dest_code']} (Open-Jaw)"
+            )
+            out_txt = f"`{out_sg['carrier_code']}{out_sg['flight_number']}` {out_sg['origin_code']}→{out_sg['dest_code']} ({_fmt_hm(out_sg['duration_minutes'])})"
+            in_txt = f"`{in_sg['carrier_code']}{in_sg['flight_number']}` {in_sg['origin_code']}→{in_sg['dest_code']} ({_fmt_hm(in_sg['duration_minutes'])})"
+            lines.append(
+                f"| {idx} | **\\${it['price_usd']}**{delta_str} | {it['outbound_date']} → {it['inbound_date']} | "
+                f"`{eu_hubs}` | {out_txt} | {in_txt} | {', '.join(it['badges'])} |"
             )
 
     watchlist = snapshot.get("watchlist_matches") or []
@@ -513,6 +545,11 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         <div class="metric-note">4–6h / city explore / long ≤28h</div>
       </div>
       <div class="metric-box">
+        <div class="metric-label">Best EVA Direct (EU ↔ TPE)</div>
+        <div class="metric-value mono" id="metricMinEvaEu">—</div>
+        <div class="metric-note" id="metricMinEvaEuSub">Nonstop EVA Air (MUC/CDG/MXP/VIE)</div>
+      </div>
+      <div class="metric-box">
         <div class="metric-label">Last Checked</div>
         <div class="metric-value mono" id="metricLastRun" style="font-size:16px; padding-top:4px;">—</div>
         <div class="metric-note" id="metricScannedCount">—</div>
@@ -540,6 +577,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         <button class="tab-btn" id="tabIdeal" data-tab="IDEAL" type="button">Ideal 2–4h</button>
         <button class="tab-btn" id="tabExplore" data-tab="EXPLORE" type="button">Explore &amp; Long (≤28h)</button>
         <button class="tab-btn" id="tabShort46" data-tab="SHORT_4_6" type="button">4–6h Layover</button>
+        <button class="tab-btn" id="tabEvaEu" data-tab="EVA_EUROPE_DIRECT" type="button">EVA Direct (Europe ↔ TPE)</button>
         <button class="tab-btn" id="tabWatchlist" data-tab="WATCHLIST" type="button">Near-Miss Watchlist</button>
 
         <select id="filterOutDate" class="filter-select" aria-label="Filter outbound departure date">
@@ -580,7 +618,8 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       (3) 2–4h single-ticket layovers preferred; 4–6h layovers accepted &amp; benchmarked against 2–4h fares ·
       (4) 8–10h fast daytime city explore &amp; 18–20h East Europe/Hong Kong/Bangkok overnight hubs highlighted ·
       (5) Long layovers up to 28h accepted at any non-blocked hub ·
-      (6) Self-transfer permitted on ≥4h layovers, strictly blocked under 4h.
+      (6) Self-transfer permitted on ≥4h layovers, strictly blocked under 4h ·
+      (7) Direct nonstop EVA Air (BR) Europe ↔ TPE flights tracked separately on the same dates.
     </footer>
   </div>
 
@@ -607,7 +646,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     function badgeClass(text) {
-      if (text.includes('Ideal') || text.includes('Single Airline') || text.includes('Good-Price')) return 'ideal';
+      if (text.includes('Ideal') || text.includes('Single Airline') || text.includes('Good-Price') || text.includes('EVA Air Direct') || text.includes('Nonstop')) return 'ideal';
       if (text.includes('Explore') || text.includes('Overnight') || text.includes('Long Layover') || text.includes('Open-Jaw')) return 'explore';
       if (text.includes('Self-Transfer') || text.includes('4–6h')) return 'warn';
       return 'neutral';
@@ -622,14 +661,18 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         `${s.strict_total_count || 0} strict matches found today`;
       document.getElementById('metricMinIdeal').textContent = fmtUsd(s.min_ideal_price_usd);
       document.getElementById('metricMinAcceptable').textContent = fmtUsd(s.min_acceptable_price_usd);
+      document.getElementById('metricMinEvaEu').textContent = fmtUsd(s.min_eva_europe_direct_price_usd);
+      document.getElementById('metricMinEvaEuSub').textContent =
+        `${s.eva_europe_direct_count || 0} nonstop EVA Air EU ↔ TPE options`;
       document.getElementById('metricLastRun').textContent = (STATE.checked_at_local || '').slice(0, 16).replace('T', ' ');
       document.getElementById('metricScannedCount').textContent =
         `${s.raw_candidates_scanned || 0} real live candidates evaluated`;
 
       const gfNote = STATE.providers?.google_flights?.horizon_note || '';
       const kiwiCount = STATE.providers?.kiwi?.raw_candidates_fetched || 0;
+      const evaCount = STATE.providers?.eva_europe_direct?.kiwi?.raw_candidates_fetched || 0;
       document.getElementById('horizonNotice').innerHTML = `
-        <div><strong>Live Data Sources:</strong> Kiwi Umbrella GDS/Airline GraphQL (<span class="mono">${kiwiCount}</span> itineraries) + Google Flights Live Engine. ${gfNote}</div>
+        <div><strong>Live Data Sources:</strong> Kiwi Umbrella GDS/Airline GraphQL (<span class="mono">${kiwiCount}</span> TLV + <span class="mono">${evaCount}</span> EVA EU direct) + Google Flights Live Engine. ${gfNote}</div>
       `;
     }
 
@@ -742,7 +785,9 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
 
       let pool = activeTab === 'WATCHLIST'
         ? (STATE.watchlist_matches || [])
-        : (STATE.strict_matches || []);
+        : activeTab === 'EVA_EUROPE_DIRECT'
+          ? (STATE.eva_europe_direct || [])
+          : (STATE.strict_matches || []);
 
       return pool.filter(it => {
         const lvs = [...(it.outbound_layovers || []), ...(it.inbound_layovers || [])];
@@ -752,8 +797,10 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
 
         if (outFilter && it.outbound_date !== outFilter) return false;
         if (inFilter && it.inbound_date !== inFilter) return false;
-        if (twFilter === 'OPEN_JAW' && !it.is_open_jaw_taiwan) return false;
-        if (twFilter && twFilter !== 'OPEN_JAW' && it.taiwan_arrival_airport !== twFilter && it.taiwan_departure_airport !== twFilter) return false;
+        if (activeTab !== 'EVA_EUROPE_DIRECT') {
+          if (twFilter === 'OPEN_JAW' && !it.is_open_jaw_taiwan) return false;
+          if (twFilter && twFilter !== 'OPEN_JAW' && it.taiwan_arrival_airport !== twFilter && it.taiwan_departure_airport !== twFilter) return false;
+        }
         return true;
       });
     }
@@ -769,8 +816,12 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       }
 
       container.innerHTML = items.map((it, idx) => {
-        const outChain = [it.outbound.segments[0].origin_code, ...it.outbound.segments.map(s => s.dest_code)].join(' → ');
-        const inChain = [it.inbound.segments[0].origin_code, ...it.inbound.segments.map(s => s.dest_code)].join(' → ');
+        const outOrig = it.outbound.segments[0].origin_code;
+        const outDest = it.outbound.segments[it.outbound.segments.length - 1].dest_code;
+        const inOrig = it.inbound.segments[0].origin_code;
+        const inDest = it.inbound.segments[it.inbound.segments.length - 1].dest_code;
+        const outChain = [outOrig, ...it.outbound.segments.map(s => s.dest_code)].join(' → ');
+        const inChain = [inOrig, ...it.inbound.segments.map(s => s.dest_code)].join(' → ');
         const outLvText = (it.outbound_layovers || []).map(l => `${l.arrival_airport} ${l.duration_hours.toFixed(1)}h`).join(', ') || 'Direct';
         const inLvText = (it.inbound_layovers || []).map(l => `${l.arrival_airport} ${l.duration_hours.toFixed(1)}h`).join(', ') || 'Direct';
 
@@ -813,8 +864,8 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
             </div>
             <div class="flight-details">
               <div class="details-grid">
-                <div>${renderSectorDetail('Outbound (TLV → Taiwan)', it.outbound, it.outbound_layovers || [])}</div>
-                <div>${renderSectorDetail('Return (Taiwan → TLV)', it.inbound, it.inbound_layovers || [])}</div>
+                <div>${renderSectorDetail(`Outbound (${outOrig} → ${outDest})`, it.outbound, it.outbound_layovers || [])}</div>
+                <div>${renderSectorDetail(`Return (${inOrig} → ${inDest})`, it.inbound, it.inbound_layovers || [])}</div>
               </div>
               <div style="margin-top:10px; color:var(--ink-secondary);"><strong>Rule Assessment:</strong> ${it.summary_note}</div>
               <div class="detail-links">${linksHtml}</div>
