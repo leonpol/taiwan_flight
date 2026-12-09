@@ -77,7 +77,22 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
         kiwi_raw, kiwi_meta = fetch_kiwi_itineraries(cfg)
         gf_raw, gf_meta = fetch_google_flights_itineraries(cfg, today=now_local.date())
         eva_kiwi_raw, eva_kiwi_meta = fetch_kiwi_eva_europe_direct(cfg)
-        eva_gf_raw, eva_gf_meta = fetch_google_flights_eva_europe_direct(cfg, today=now_local.date())
+        eva_rt_pairs: list[tuple[str, str, str]] = []
+        eva_in_sectors = {}
+        for raw_it in sorted(eva_kiwi_raw, key=lambda r: r.price_usd):
+            if len(raw_it.outbound.segments) == 1 and len(raw_it.inbound.segments) == 1:
+                o_seg = raw_it.outbound.segments[0]
+                i_seg = raw_it.inbound.segments[0]
+                in_d = i_seg.departure_local[:10]
+                eva_in_sectors.setdefault((i_seg.dest_code.upper(), in_d), raw_it.inbound)
+                if o_seg.origin_code.upper() == i_seg.dest_code.upper():
+                    eva_rt_pairs.append((o_seg.origin_code.upper(), o_seg.departure_local[:10], in_d))
+        eva_gf_raw, eva_gf_meta = fetch_google_flights_eva_europe_direct(
+            cfg,
+            today=now_local.date(),
+            candidate_pairs=eva_rt_pairs or None,
+            known_inbound_sectors=eva_in_sectors or None,
+        )
 
         combined_raw = kiwi_raw + gf_raw
         evaluated = evaluate_itineraries(combined_raw, previous_prices=prev_prices, cfg=cfg)

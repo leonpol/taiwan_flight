@@ -49,7 +49,7 @@ def generate_markdown_report(snapshot: dict[str, Any], reports_dir: Path = REPOR
         "",
         f"- **Checked at:** `{snapshot['checked_at_local']}` (`{sched['timezone']}`)",
         f"- **Daily Schedule:** `{sched['daily_time']}` (`{sched['timezone']}`)",
-        f"- **Window:** Depart `TLV` (or EVA Europe hubs) **Oct 3–9, 2027** · Return from Taiwan (`TPE`/`TSA`/`KHH`/`RMQ`) **Oct 22–24, 2027** · 1 Adult Economy (`USD`)",
+        f"- **Window:** Depart `TLV` (or EVA Europe hubs) **Oct 3–9, 2027** · Return from Taiwan (`TPE`/`TSA`/`KHH`/`RMQ`) **Oct 19–24, 2027** · 1 Adult Economy (`USD`)",
         f"- **Candidates Scanned:** `{s['raw_candidates_scanned']}` real itineraries → **{s['strict_total_count']} strict TLV matches** (`{s['strict_ideal_count']}` ideal 2–4h, `{s['strict_acceptable_count']}` acceptable 4–6h / explore / long ≤28h) + `{s['watchlist_count']}` near-miss watchlist + **{eva_count} EVA Air direct (Europe ↔ TPE)**",
         f"- **Lowest Strict Fare Today (`TLV ↔ Taiwan`):** `{('$' + str(s['min_strict_price_usd'])) if s['min_strict_price_usd'] else 'N/A'}` "
         f"(Ideal 2–4h: `{('$' + str(s['min_ideal_price_usd'])) if s['min_ideal_price_usd'] else 'N/A'}`)",
@@ -138,7 +138,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TLV ↔ Taiwan Daily Flight Fare Monitor — Oct 2027</title>
-  <meta name="description" content="Automated daily real-fare flight tracker for round-trip economy flights from Tel Aviv (TLV) to Taiwan (Oct 3–9 to Oct 22–24, 2027) with layover rule verification." />
+  <meta name="description" content="Automated daily real-fare flight tracker for round-trip economy flights from Tel Aviv (TLV) to Taiwan (Oct 3–9 to Oct 19–24, 2027) with layover rule verification." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -515,7 +515,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <div>
         <h1>TLV ↔ Taiwan Daily Flight Price Agent</h1>
         <p class="subtitle">
-          1 Adult · Economy · Depart TLV <strong>Oct 3–9, 2027</strong> · Return from Taiwan (<span class="mono">TPE / TSA / KHH / RMQ</span>) <strong>Oct 22–24, 2027</strong> · No Persian Gulf / Turkey
+          1 Adult · Economy · Depart TLV <strong>Oct 3–9, 2027</strong> · Return from Taiwan (<span class="mono">TPE / TSA / KHH / RMQ</span>) <strong>Oct 19–24, 2027</strong> · No Persian Gulf / Turkey
         </p>
       </div>
       <div class="masthead-actions">
@@ -592,7 +592,10 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         </select>
 
         <select id="filterInDate" class="filter-select" aria-label="Filter return departure date">
-          <option value="">All Return Dates (Oct 22–24)</option>
+          <option value="">All Return Dates (Oct 19–24)</option>
+          <option value="2027-10-19">Tue Oct 19, 2027</option>
+          <option value="2027-10-20">Wed Oct 20, 2027</option>
+          <option value="2027-10-21">Thu Oct 21, 2027</option>
           <option value="2027-10-22">Fri Oct 22, 2027</option>
           <option value="2027-10-23">Sat Oct 23, 2027</option>
           <option value="2027-10-24">Sun Oct 24, 2027</option>
