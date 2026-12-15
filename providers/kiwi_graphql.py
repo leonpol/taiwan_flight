@@ -550,3 +550,116 @@ def fetch_kiwi_eva_europe_direct(cfg: SearchConfig = DEFAULT_CONFIG) -> tuple[li
         "errors": errors,
     }
     return all_raw, meta
+
+
+def fetch_kiwi_israeli_asia(cfg: SearchConfig = DEFAULT_CONFIG) -> tuple[list[RawItinerary], dict[str, Any]]:
+    """Fetch live nonstop Israeli-carrier (El Al / Arkia / Israir) TLV <-> BKK / HKG / India flights."""
+    out_start = f"{cfg.outbound_start.isoformat()}T00:00:00"
+    out_end = f"{cfg.outbound_end.isoformat()}T23:59:59"
+    in_start = f"{cfg.inbound_start.isoformat()}T00:00:00"
+    in_end = f"{cfg.inbound_end.isoformat()}T23:59:59"
+
+    tlv_ids = [f"Station:airport:{cfg.origin_airport}"]
+    all_carriers = list(cfg.israeli_carriers)
+    other_israeli = [c for c in cfg.israeli_carriers if c.upper() != "LY"]
+    india_airports = [c for c in cfg.israeli_asia_airports if c.upper() not in ("BKK", "HKG")]
+    india_ids = [f"Station:airport:{c}" for c in india_airports]
+
+    common_rt: dict[str, Any] = {
+        "maxStopsCount": 0,
+        "enableSelfTransfer": False,
+        "allowReturnFromDifferentCity": False,
+        "allowReturnToDifferentCity": False,
+        "allowChangeInboundSource": False,
+        "allowChangeInboundDestination": False,
+    }
+
+    tasks: list[tuple[str, list[str], dict[str, Any]]] = [
+        (
+            "il_bkk_all",
+            ["Station:airport:BKK"],
+            {**common_rt, "carriers": all_carriers, "limit": 80},
+        ),
+        (
+            "il_hkg_all",
+            ["Station:airport:HKG"],
+            {**common_rt, "carriers": all_carriers, "limit": 60},
+        ),
+    ]
+    if india_ids:
+        tasks.append(
+            (
+                "il_india_all",
+                india_ids,
+                {
+                    **common_rt,
+                    "carriers": all_carriers,
+                    "limit": 80,
+                    "allowReturnFromDifferentCity": True,
+                    "allowChangeInboundSource": True,
+                },
+            )
+        )
+    # Dedicated Arkia (IZ) / Israir (6H) passes so El Al inventory never crowds them out once schedules open
+    if other_israeli:
+        tasks.append(
+            (
+                "il_bkk_iz_6h",
+                ["Station:airport:BKK"],
+                {**common_rt, "carriers": other_israeli, "limit": 60},
+            )
+        )
+        if india_ids:
+            tasks.append(
+                (
+                    "il_india_iz_6h",
+                    india_ids,
+                    {
+                        **common_rt,
+                        "carriers": other_israeli,
+                        "limit": 60,
+                        "allowReturnFromDifferentCity": True,
+                        "allowChangeInboundSource": True,
+                    },
+                )
+            )
+
+    all_raw: list[RawItinerary] = []
+    errors: list[str] = []
+    pass_counts: dict[str, int] = {}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futs = [
+            pool.submit(
+                _fetch_return_pass,
+                lbl,
+                out_start,
+                out_end,
+                in_start,
+                in_end,
+                flt,
+                "PRICE",
+                cfg,
+                source_ids=tlv_ids,
+                dest_ids=dst_ids,
+                provider_prefix="kiwi_il_asia",
+            )
+            for (lbl, dst_ids, flt) in tasks
+        ]
+        for fut in as_completed(futs):
+            lbl, res, err = fut.result()
+            pass_counts[lbl] = len(res)
+            if err:
+                errors.append(f"{lbl}: {err}")
+            all_raw.extend(res)
+
+    meta = {
+        "provider": "kiwi_israeli_asia",
+        "status": "ok" if all_raw else ("error" if errors else "empty"),
+        "carriers": all_carriers,
+        "destinations": list(cfg.israeli_asia_airports),
+        "raw_candidates_fetched": len(all_raw),
+        "pass_counts": pass_counts,
+        "errors": errors,
+    }
+    return all_raw, meta

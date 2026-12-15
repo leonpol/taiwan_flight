@@ -21,6 +21,9 @@ class SearchConfig:
     eva_europe_airports: tuple[str, ...] = ("MUC", "CDG", "MXP", "VIE", "AMS", "LHR")
     eva_europe_nonstop_hubs: tuple[str, ...] = ("MUC", "CDG", "MXP", "VIE")
     eva_europe_dest_airport: str = "TPE"
+    israeli_carriers: tuple[str, ...] = ("LY", "IZ", "6H")
+    israeli_asia_airports: tuple[str, ...] = ("BKK", "HKG", "BOM", "DEL", "GOI", "GOX", "COK")
+    israeli_asia_primary_gf_airports: tuple[str, ...] = ("BKK", "HKG", "BOM", "DEL")
     passengers_adults: int = 1
     cabin_class: str = "ECONOMY"
     currency: str = "USD"

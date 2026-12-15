@@ -11,8 +11,9 @@ from typing import Any
 
 import requests
 
+from airports import ISRAELI_CARRIERS
 from config import DEFAULT_CONFIG, TELEGRAM_CREDENTIALS_FILE, SearchConfig
-from providers.google_flights import build_google_flights_url
+from providers.google_flights import build_google_flights_url, build_skyscanner_url
 
 log = logging.getLogger("flight-agent.notifier")
 
@@ -130,8 +131,9 @@ def _format_eva_direct_lines(
             airlines=[cfg.eva_carrier_code],
         )
         link_parts: list[str] = []
-        if include_booking_links and it.get("booking_url"):
-            link_parts.append(f'<a href="{html.escape(it["booking_url"], quote=True)}">Book</a>')
+        burl = it.get("booking_url") or ""
+        if include_booking_links and burl and not burl.startswith("https://www.google.com/travel/flights"):
+            link_parts.append(f'<a href="{html.escape(burl, quote=True)}">Book</a>')
         if gf_url:
             link_parts.append(f'<a href="{html.escape(gf_url, quote=True)}">Google Flights</a>')
         links_str = " · ".join(link_parts)
@@ -165,6 +167,115 @@ def format_eva_direct_telegram_message(
     return "\n".join(lines)
 
 
+def _pick_top_israeli_asia(items: list[dict[str, Any]], limit: int = 3) -> list[dict[str, Any]]:
+    """Pick top fares while ensuring distinct carrier/destination combos surface alongside cheapest overall."""
+    if len(items) <= limit:
+        return items
+    picked: list[dict[str, Any]] = []
+    picked_ids: set[int] = set()
+    seen_buckets: set[tuple[str, str]] = set()
+    for idx, it in enumerate(items):
+        seg = it["outbound"]["segments"][0]
+        bucket = (str(seg.get("carrier_code", "")).upper(), str(seg.get("dest_code", "")).upper())
+        if bucket not in seen_buckets:
+            seen_buckets.add(bucket)
+            picked.append(it)
+            picked_ids.add(idx)
+            if len(picked) >= limit:
+                return picked
+    for idx, it in enumerate(items):
+        if idx not in picked_ids:
+            picked.append(it)
+            if len(picked) >= limit:
+                break
+    return picked
+
+
+def _format_israeli_asia_lines(
+    israeli_flights: list[dict[str, Any]],
+    cfg: SearchConfig,
+    *,
+    include_booking_links: bool = True,
+) -> list[str]:
+    lines: list[str] = []
+    for idx, it in enumerate(_pick_top_israeli_asia(israeli_flights, limit=3), 1):
+        out_seg = it["outbound"]["segments"][0]
+        in_seg = it["inbound"]["segments"][0]
+        out_c = str(out_seg.get("carrier_code", "")).upper()
+        in_c = str(in_seg.get("carrier_code", "")).upper()
+        carrier_label = ISRAELI_CARRIERS.get(out_c, out_c)
+        out_flt = f"{out_c}{out_seg.get('flight_number', '')}"
+        in_flt = f"{in_c}{in_seg.get('flight_number', '')}"
+        out_chain = f"{out_seg['origin_code']}→{out_seg['dest_code']}"
+        in_chain = f"{in_seg['origin_code']}→{in_seg['dest_code']}"
+        delta = it.get("price_delta_usd")
+        delta_txt = f" ({'+' if delta > 0 else ''}${delta})" if delta else ""
+
+        gf_url = it.get("google_flights_url") or build_google_flights_url(
+            out_date=it["outbound_date"],
+            in_date=it["inbound_date"],
+            out_dest=out_seg["dest_code"],
+            in_orig=in_seg["origin_code"],
+            origin=out_seg["origin_code"],
+            return_dest=in_seg["dest_code"],
+            max_stops=0,
+            airlines=sorted({c for c in (out_c, in_c) if c}) or None,
+        )
+        sky_url = it.get("skyscanner_url") or build_skyscanner_url(
+            out_date=it["outbound_date"],
+            in_date=it["inbound_date"],
+            dest=out_seg["dest_code"],
+            origin=out_seg["origin_code"],
+            direct_only=True,
+        )
+        link_parts: list[str] = []
+        burl = it.get("booking_url") or ""
+        if include_booking_links and burl and not burl.startswith("https://www.google.com/travel/flights"):
+            link_parts.append(f'<a href="{html.escape(burl, quote=True)}">Kiwi</a>')
+        if gf_url:
+            link_parts.append(f'<a href="{html.escape(gf_url, quote=True)}">Google Flights</a>')
+        if sky_url:
+            link_parts.append(f'<a href="{html.escape(sky_url, quote=True)}">Skyscanner</a>')
+        links_str = " · ".join(link_parts)
+
+        lines.append(
+            f"<b>{idx}. ${it['price_usd']}{html.escape(delta_txt)}</b> ({html.escape(carrier_label)}) · {html.escape(it['outbound_date'])} → {html.escape(it['inbound_date'])}\n"
+            f"  <code>{html.escape(out_chain)}</code> ({html.escape(out_flt)}) / "
+            f"<code>{html.escape(in_chain)}</code> ({html.escape(in_flt)})"
+            + (f" — {links_str}" if links_str else "")
+        )
+    return lines
+
+
+def format_israeli_asia_telegram_message(
+    snapshot: dict[str, Any],
+    cfg: SearchConfig = DEFAULT_CONFIG,
+    *,
+    include_booking_links: bool = True,
+) -> str:
+    """Build a standalone HTML Telegram message for Israeli carriers TLV <-> BKK / HKG / India."""
+    s = snapshot.get("summary") or {}
+    il_flights = snapshot.get("israeli_asia_flights") or []
+    min_il = s.get("min_israeli_asia_price_usd")
+    il_count = s.get("israeli_asia_count", len(il_flights))
+    dests_found = sorted({it["outbound"]["segments"][0]["dest_code"] for it in il_flights})
+    dest_note = f"Active: {', '.join(dests_found)}" if dests_found else "No fares published yet"
+    lines = [
+        f"🇮🇱 <b>Israeli Carriers: TLV ↔ BKK / HKG / India — {html.escape(snapshot.get('run_date', ''))}</b>",
+        f"\n<b>Summary:</b> {il_count} nonstop options (Best: <b>${min_il if min_il else '—'}</b>) · {html.escape(dest_note)}",
+        "<i>Carriers checked: El Al (LY), Arkia (IZ), Israir (6H) via Google Flights &amp; Kiwi</i>",
+        "",
+    ]
+    lines.extend(_format_israeli_asia_lines(il_flights, cfg, include_booking_links=include_booking_links))
+    lines.append(
+        '\n<i>Direct check: <a href="https://www.elal.com/eng/israel">El Al</a> · '
+        '<a href="https://www.ista.co.il/flights/">ISTA</a> · '
+        '<a href="https://www.arkia.co.il/en/">Arkia</a> · '
+        '<a href="https://www.israirairlines.com/">Israir</a></i>'
+    )
+    return "\n".join(lines)
+
+
 def format_telegram_message(
     snapshot: dict[str, Any],
     alert_reasons: list[str],
@@ -172,6 +283,7 @@ def format_telegram_message(
     is_test: bool = False,
     *,
     include_eva_direct: bool = True,
+    include_israeli_asia: bool = True,
     include_booking_links: bool = True,
 ) -> str:
     """Build a crisp HTML-formatted Telegram message with direct booking links."""
@@ -193,10 +305,12 @@ def format_telegram_message(
     min_strict = s.get("min_strict_price_usd")
     min_ideal = s.get("min_ideal_price_usd")
     min_eva_eu = s.get("min_eva_europe_direct_price_usd")
+    min_il_asia = s.get("min_israeli_asia_price_usd")
     eva_summary = f" | EVA EU→TPE: <b>${min_eva_eu}</b>" if min_eva_eu else ""
+    il_summary = f" | IL→Asia: <b>${min_il_asia}</b>" if min_il_asia else ""
     lines.append(
         f"\n<b>Summary:</b> {s.get('strict_total_count', 0)} strict matches "
-        f"(Best: <b>${min_strict if min_strict else '—'}</b> | Ideal 2–4h: <b>${min_ideal if min_ideal else '—'}</b>{eva_summary})"
+        f"(Best: <b>${min_strict if min_strict else '—'}</b> | Ideal 2–4h: <b>${min_ideal if min_ideal else '—'}</b>{eva_summary}{il_summary})"
     )
 
     for idx, it in enumerate(strict[:3], 1):
@@ -240,6 +354,11 @@ def format_telegram_message(
     if include_eva_direct and eva_direct:
         lines.append("\n<b>EVA Air Direct (Europe ↔ TPE):</b>")
         lines.extend(_format_eva_direct_lines(eva_direct, cfg, include_booking_links=include_booking_links))
+
+    il_asia = snapshot.get("israeli_asia_flights") or []
+    if include_israeli_asia and il_asia:
+        lines.append("\n<b>Israeli Carriers (TLV ↔ BKK / HKG / India):</b>")
+        lines.extend(_format_israeli_asia_lines(il_asia, cfg, include_booking_links=include_booking_links))
 
     gf_horizon = ((snapshot.get("providers") or {}).get("google_flights") or {}).get("google_flights_return_unlocks_on")
     if gf_horizon:
@@ -310,24 +429,46 @@ def send_telegram_notification(
 
     combined = format_telegram_message(snapshot, reasons, cfg, is_test=is_test)
     eva_direct = snapshot.get("eva_europe_direct") or []
+    il_asia = snapshot.get("israeli_asia_flights") or []
 
-    # Split into two messages when long Kiwi booking tokens push combined HTML over Telegram's entity budget
+    # Split into per-track messages when long Kiwi booking tokens push combined HTML over Telegram's entity budget
     messages_to_send: list[tuple[str, str]] = []
-    if eva_direct and len(combined) > TELEGRAM_MAX_HTML_CHARS:
+    if (eva_direct or il_asia) and len(combined) > TELEGRAM_MAX_HTML_CHARS:
         messages_to_send.append(
             (
-                format_telegram_message(snapshot, reasons, cfg, is_test=is_test, include_eva_direct=False),
                 format_telegram_message(
-                    snapshot, reasons, cfg, is_test=is_test, include_eva_direct=False, include_booking_links=False
+                    snapshot,
+                    reasons,
+                    cfg,
+                    is_test=is_test,
+                    include_eva_direct=False,
+                    include_israeli_asia=False,
+                ),
+                format_telegram_message(
+                    snapshot,
+                    reasons,
+                    cfg,
+                    is_test=is_test,
+                    include_eva_direct=False,
+                    include_israeli_asia=False,
+                    include_booking_links=False,
                 ),
             )
         )
-        messages_to_send.append(
-            (
-                format_eva_direct_telegram_message(snapshot, cfg, include_booking_links=True),
-                format_eva_direct_telegram_message(snapshot, cfg, include_booking_links=False),
+        if eva_direct:
+            messages_to_send.append(
+                (
+                    format_eva_direct_telegram_message(snapshot, cfg, include_booking_links=True),
+                    format_eva_direct_telegram_message(snapshot, cfg, include_booking_links=False),
+                )
             )
-        )
+        if il_asia:
+            messages_to_send.append(
+                (
+                    format_israeli_asia_telegram_message(snapshot, cfg, include_booking_links=True),
+                    format_israeli_asia_telegram_message(snapshot, cfg, include_booking_links=False),
+                )
+            )
     else:
         messages_to_send.append(
             (

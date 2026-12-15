@@ -16,7 +16,8 @@ Airline GDS systems (Amadeus, Sabre, Travelport) and carrier revenue-management 
    - **8.0–10.0h (Daytime Quick City Explore)** & **18.0–20.0h (Overnight Explore + Sleep in East Europe / `HKG` / `BKK`/`DMK`)**: Highlighted and ranked ahead of generic long layovers.
    - **Long Layovers up to 28.0h**: Accepted at any non-blocked hub (excluding Turkey, Persian Gulf, and landside-restricted self-transfer airports such as `KUL`/`CGK`).
 4. **Direct EVA Air (Europe ↔ `TPE`)**: Also tracks nonstop EVA Air (`BR`) round-trip and Europe open-jaw flights from European gateways (`MUC`, `CDG`, `MXP`, `VIE`, `AMS`, `LHR`) to Taipei (`TPE`) on the exact same travel dates (`2027-10-03..09` → `2027-10-19..24`), using both Kiwi GraphQL and Google Flights round-trip fare queries.
-5. **100% Real Data**: Queries live airline/OTA inventory via Kiwi's Umbrella GraphQL engine (multi-pass round-trip, hub-targeted, per-date, independent one-way sector pairing up to 28h layovers, and nonstop EVA Europe ↔ TPE passes) plus Google Flights' live protobuf engine with SOCS consent cookie support.
+5. **Israeli Carriers (`TLV` ↔ `BKK` / `HKG` / India)**: Tracks nonstop round-trip fares on **El Al (`LY`)**, **Arkia (`IZ`)**, and **Israir (`6H`)** from `TLV` to Bangkok (`BKK`), Hong Kong (`HKG`), and India (`BOM`, `DEL`, `GOI`, `GOX`, `COK`) on the same travel dates via live Kiwi GraphQL + Google Flights round-trip queries, alongside 1-click verification links to El Al, ISTA, Arkia, Israir, Skyscanner, and Kayak (direct airline/agency websites enforce WAF/bot protection against automated cloud scraping).
+6. **100% Real Data**: Queries live airline/OTA inventory via Kiwi's Umbrella GraphQL engine (multi-pass round-trip, hub-targeted, per-date, independent one-way sector pairing up to 28h layovers, nonstop EVA Europe ↔ TPE, and nonstop Israeli-carrier Asia passes) plus Google Flights' live protobuf engine with SOCS consent cookie support.
 
 ## Quick Start
 

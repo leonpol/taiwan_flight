@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from evaluator import evaluate_eva_europe_direct, evaluate_itineraries, evaluate_layover, evaluate_sector
+from evaluator import (
+    evaluate_eva_europe_direct,
+    evaluate_israeli_asia,
+    evaluate_itineraries,
+    evaluate_layover,
+    evaluate_sector,
+)
 from models import FlightSector, FlightSegment, RawItinerary
 
 
@@ -299,3 +305,74 @@ def test_evaluate_eva_europe_direct_filters_carrier_nonstop_and_dates() -> None:
     assert res[2].price_usd == 1373
     assert res[2].inbound_date == "2027-10-19"
     assert "Europe Open-Jaw (MXP / VIE)" in res[2].badges
+
+
+def test_evaluate_israeli_asia_filters_carriers_dests_dates_and_dedups() -> None:
+    def _direct(
+        dest: str,
+        ret_orig: str,
+        out_d: str,
+        in_d: str,
+        carrier: str,
+        fnum_out: str,
+        fnum_in: str,
+        price: int,
+        provider: str = "kiwi_il_asia:test",
+    ) -> RawItinerary:
+        return RawItinerary(
+            source_provider=provider,
+            price_usd=price,
+            pnr_count=1,
+            ticket_structure="single_ticket",
+            outbound=FlightSector(
+                segments=[_seg("TLV", dest, f"{out_d}T20:45:00", f"{out_d}T12:15:00", carrier, fnum_out)],
+                total_duration_minutes=690,
+            ),
+            inbound=FlightSector(
+                segments=[_seg(ret_orig, "TLV", f"{in_d}T00:35:00", f"{in_d}T07:25:00", carrier, fnum_in)],
+                total_duration_minutes=710,
+            ),
+        )
+
+    ly_bkk_kiwi = _direct("BKK", "BKK", "2027-10-04", "2027-10-23", "LY", "85", "82", 1560, "kiwi_il_asia:il_bkk_all")
+    ly_bkk_gf = _direct("BKK", "BKK", "2027-10-04", "2027-10-23", "LY", "85", "82", 1432, "google_flights_israeli_asia_rt")
+    iz_bkk = _direct("BKK", "BKK", "2027-10-05", "2027-10-21", "IZ", "591", "592", 1239)
+    israir_india_oj = _direct("BOM", "DEL", "2027-10-06", "2027-10-20", "6H", "701", "702", 990)
+    non_israeli = _direct("BKK", "BKK", "2027-10-04", "2027-10-23", "TG", "801", "802", 850)
+    wrong_dest = _direct("SIN", "SIN", "2027-10-04", "2027-10-23", "LY", "91", "92", 1100)
+    wrong_date = _direct("HKG", "HKG", "2027-10-02", "2027-10-23", "LY", "75", "76", 1200)
+    one_stop_ly = RawItinerary(
+        source_provider="kiwi_il_asia:test",
+        price_usd=1300,
+        pnr_count=1,
+        ticket_structure="single_ticket",
+        outbound=FlightSector(
+            segments=[
+                _seg("TLV", "BKK", "2027-10-04T20:45:00", "2027-10-05T12:15:00", "LY", "85"),
+                _seg("BKK", "HKG", "2027-10-05T15:00:00", "2027-10-05T18:50:00", "LY", "85", lv_min=165),
+            ],
+            total_duration_minutes=1025,
+        ),
+        inbound=FlightSector(
+            segments=[_seg("HKG", "TLV", "2027-10-23T17:00:00", "2027-10-23T23:30:00", "LY", "76")],
+            total_duration_minutes=750,
+        ),
+    )
+
+    res = evaluate_israeli_asia(
+        [ly_bkk_kiwi, ly_bkk_gf, iz_bkk, israir_india_oj, non_israeli, wrong_dest, wrong_date, one_stop_ly],
+        previous_prices={ly_bkk_gf.route_fingerprint(): 1500},
+    )
+    assert len(res) == 3
+    assert res[0].price_usd == 990
+    assert "Israir (6H)" in res[0].badges
+    assert "Open-Jaw (BOM / DEL)" in res[0].badges
+    assert res[1].price_usd == 1239
+    assert "Arkia (IZ)" in res[1].badges
+    assert "Bangkok Nonstop" in res[1].badges
+    # Google Flights $1432 deduplicates Kiwi $1560 on the exact same LY85/LY82 route
+    assert res[2].price_usd == 1432
+    assert res[2].source_provider == "google_flights_israeli_asia_rt"
+    assert res[2].tier == "ISRAELI_ASIA"
+    assert res[2].price_delta_usd == -68
+    assert "El Al (LY)" in res[2].badges
