@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from config import REPORTS_DIR
-from providers.google_flights import build_google_flights_url
+from providers.google_flights import (
+    build_google_flights_url,
+    build_kayak_url,
+    build_skyscanner_url,
+)
 
 
 def _fmt_hm(minutes: int) -> str:
@@ -16,11 +20,29 @@ def _fmt_hm(minutes: int) -> str:
 
 
 def _enrich_with_gf_links(snapshot: dict[str, Any]) -> dict[str, Any]:
-    for key in ("strict_matches", "watchlist_matches", "eva_europe_direct"):
+    for key in ("strict_matches", "watchlist_matches", "eva_europe_direct", "israeli_asia_flights"):
         is_eva_eu = key == "eva_europe_direct"
+        is_il_asia = key == "israeli_asia_flights"
         for it in snapshot.get(key, []):
-            out_origin = it["outbound"]["segments"][0]["origin_code"]
-            in_dest = it["inbound"]["segments"][-1]["dest_code"]
+            out_seg0 = it["outbound"]["segments"][0]
+            in_seg_last = it["inbound"]["segments"][-1]
+            out_origin = out_seg0["origin_code"]
+            in_dest = in_seg_last["dest_code"]
+            airlines: list[str] | None = None
+            if is_eva_eu:
+                airlines = ["BR"]
+            elif is_il_asia:
+                codes = sorted(
+                    {
+                        c.upper()
+                        for c in (
+                            out_seg0.get("carrier_code", ""),
+                            in_seg_last.get("carrier_code", ""),
+                        )
+                        if c
+                    }
+                )
+                airlines = codes or None
             it["google_flights_url"] = build_google_flights_url(
                 out_date=it["outbound_date"],
                 in_date=it["inbound_date"],
@@ -28,9 +50,24 @@ def _enrich_with_gf_links(snapshot: dict[str, Any]) -> dict[str, Any]:
                 in_orig=it["taiwan_departure_airport"],
                 origin=out_origin,
                 return_dest=in_dest,
-                max_stops=0 if is_eva_eu else None,
-                airlines=["BR"] if is_eva_eu else None,
+                max_stops=0 if (is_eva_eu or is_il_asia) else None,
+                airlines=airlines,
             )
+            if is_il_asia:
+                it["skyscanner_url"] = build_skyscanner_url(
+                    out_date=it["outbound_date"],
+                    in_date=it["inbound_date"],
+                    dest=it["taiwan_arrival_airport"],
+                    origin=out_origin,
+                    direct_only=True,
+                )
+                it["kayak_url"] = build_kayak_url(
+                    out_date=it["outbound_date"],
+                    in_date=it["inbound_date"],
+                    dest=it["taiwan_arrival_airport"],
+                    origin=out_origin,
+                    direct_only=True,
+                )
     return snapshot
 
 
@@ -44,16 +81,19 @@ def generate_markdown_report(snapshot: dict[str, Any], reports_dir: Path = REPOR
     sched = snapshot["schedule"]
     eva_count = s.get("eva_europe_direct_count", 0)
     min_eva = s.get("min_eva_europe_direct_price_usd")
+    il_count = s.get("israeli_asia_count", 0)
+    min_il = s.get("min_israeli_asia_price_usd")
     lines: list[str] = [
         f"# TLV ↔ Taiwan Flight Price Report — {snapshot['run_date']}",
         "",
         f"- **Checked at:** `{snapshot['checked_at_local']}` (`{sched['timezone']}`)",
         f"- **Daily Schedule:** `{sched['daily_time']}` (`{sched['timezone']}`)",
-        f"- **Window:** Depart `TLV` (or EVA Europe hubs) **Oct 3–9, 2027** · Return from Taiwan (`TPE`/`TSA`/`KHH`/`RMQ`) **Oct 19–24, 2027** · 1 Adult Economy (`USD`)",
-        f"- **Candidates Scanned:** `{s['raw_candidates_scanned']}` real itineraries → **{s['strict_total_count']} strict TLV matches** (`{s['strict_ideal_count']}` ideal 2–4h, `{s['strict_acceptable_count']}` acceptable 4–6h / explore / long ≤28h) + `{s['watchlist_count']}` near-miss watchlist + **{eva_count} EVA Air direct (Europe ↔ TPE)**",
+        f"- **Window:** Depart `TLV` (or EVA Europe hubs) **Oct 3–9, 2027** · Return **Oct 19–24, 2027** · 1 Adult Economy (`USD`)",
+        f"- **Candidates Scanned:** `{s['raw_candidates_scanned']}` real itineraries → **{s['strict_total_count']} strict TLV matches** (`{s['strict_ideal_count']}` ideal 2–4h, `{s['strict_acceptable_count']}` acceptable 4–6h / explore / long ≤28h) + `{s['watchlist_count']}` near-miss watchlist + **{eva_count} EVA Air direct (Europe ↔ TPE)** + **{il_count} Israeli carrier Asia (BKK/HKG/India)**",
         f"- **Lowest Strict Fare Today (`TLV ↔ Taiwan`):** `{('$' + str(s['min_strict_price_usd'])) if s['min_strict_price_usd'] else 'N/A'}` "
         f"(Ideal 2–4h: `{('$' + str(s['min_ideal_price_usd'])) if s['min_ideal_price_usd'] else 'N/A'}`)",
         f"- **Lowest EVA Air Direct (`Europe ↔ TPE`):** `{('$' + str(min_eva)) if min_eva else 'N/A'}` (`{eva_count}` nonstop options)",
+        f"- **Lowest Israeli Carrier (`TLV ↔ BKK / HKG / India`):** `{('$' + str(min_il)) if min_il else 'N/A'}` (`{il_count}` nonstop El Al / Arkia / Israir options)",
         "",
     ]
 
@@ -115,6 +155,44 @@ def generate_markdown_report(snapshot: dict[str, Any], reports_dir: Path = REPOR
                 f"| {idx} | **\\${it['price_usd']}**{delta_str} | {it['outbound_date']} → {it['inbound_date']} | "
                 f"`{eu_hubs}` | {out_txt} | {in_txt} | {', '.join(it['badges'])} |"
             )
+
+    il_asia = snapshot.get("israeli_asia_flights") or []
+    lines.extend(["", "## Israeli Carriers: TLV ↔ BKK / HKG / India (El Al / Arkia / Israir)", ""])
+    if not il_asia:
+        lines.append("_No nonstop El Al (`LY`), Arkia (`IZ`), or Israir (`6H`) fares published yet for Oct 3–9 → Oct 19–24, 2027._")
+    else:
+        lines.append("| # | Price (USD) | Dates | Destination | Outbound (Nonstop) | Inbound (Nonstop) | Source / Notes |")
+        lines.append("|---:|---:|---|---|---|---|---|")
+        for idx, it in enumerate(il_asia[:15], 1):
+            delta = it.get("price_delta_usd")
+            delta_str = f" ({'+' if delta > 0 else ''}${delta})" if delta else ""
+            out_sg = it["outbound"]["segments"][0]
+            in_sg = it["inbound"]["segments"][0]
+            dest_label = (
+                out_sg["dest_code"]
+                if out_sg["dest_code"] == in_sg["origin_code"]
+                else f"{out_sg['dest_code']} / {in_sg['origin_code']} (Open-Jaw)"
+            )
+            out_txt = f"`{out_sg['carrier_code']}{out_sg['flight_number']}` {out_sg['origin_code']}→{out_sg['dest_code']} ({_fmt_hm(out_sg['duration_minutes'])})"
+            in_txt = f"`{in_sg['carrier_code']}{in_sg['flight_number']}` {in_sg['origin_code']}→{in_sg['dest_code']} ({_fmt_hm(in_sg['duration_minutes'])})"
+            src_tag = "Google Flights" if str(it.get("source_provider", "")).startswith("google_flights") else "Kiwi"
+            lines.append(
+                f"| {idx} | **\\${it['price_usd']}**{delta_str} | {it['outbound_date']} → {it['inbound_date']} | "
+                f"`{dest_label}` | {out_txt} | {in_txt} | {src_tag} · {', '.join(it['badges'])} |"
+            )
+    lines.extend(
+        [
+            "",
+            "> **Direct Airline / Agency Check:** [El Al](https://www.elal.com/eng/israel) · "
+            "[ISTA](https://www.ista.co.il/flights/) · [Arkia](https://www.arkia.co.il/en/) · "
+            "[Israir](https://www.israirairlines.com/) · "
+            "[Skyscanner BKK](https://www.skyscanner.co.il/transport/flights/tlv/bkk/271004/271023/?preferdirects=true) · "
+            "[Skyscanner HKG](https://www.skyscanner.co.il/transport/flights/tlv/hkg/271004/271023/?preferdirects=true) · "
+            "[Skyscanner BOM](https://www.skyscanner.co.il/transport/flights/tlv/bom/271004/271023/?preferdirects=true) · "
+            "[Skyscanner DEL](https://www.skyscanner.co.il/transport/flights/tlv/del/271004/271023/?preferdirects=true)  ",
+            "> _Note: `elal.com`, `ista.co.il`, `arkia.co.il`, `israirairlines.com`, `skyscanner.co.il`, and `kayak.com` block automated cloud requests via WAF/anti-bot gates; live prices above come from Kiwi Umbrella GraphQL + Google Flights round-trip fares._",
+        ]
+    )
 
     watchlist = snapshot.get("watchlist_matches") or []
     if watchlist:
@@ -550,6 +628,11 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         <div class="metric-note" id="metricMinEvaEuSub">Nonstop EVA Air (MUC/CDG/MXP/VIE)</div>
       </div>
       <div class="metric-box">
+        <div class="metric-label">Best Israeli Carrier (Asia)</div>
+        <div class="metric-value mono" id="metricMinIsraeliAsia">—</div>
+        <div class="metric-note" id="metricMinIsraeliAsiaSub">El Al / Arkia / Israir · BKK / HKG / India</div>
+      </div>
+      <div class="metric-box">
         <div class="metric-label">Last Checked</div>
         <div class="metric-value mono" id="metricLastRun" style="font-size:16px; padding-top:4px;">—</div>
         <div class="metric-note" id="metricScannedCount">—</div>
@@ -578,6 +661,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         <button class="tab-btn" id="tabExplore" data-tab="EXPLORE" type="button">Explore &amp; Long (≤28h)</button>
         <button class="tab-btn" id="tabShort46" data-tab="SHORT_4_6" type="button">4–6h Layover</button>
         <button class="tab-btn" id="tabEvaEu" data-tab="EVA_EUROPE_DIRECT" type="button">EVA Direct (Europe ↔ TPE)</button>
+        <button class="tab-btn" id="tabIsraeliAsia" data-tab="ISRAELI_ASIA" type="button">Israeli Carriers (BKK / HKG / India)</button>
         <button class="tab-btn" id="tabWatchlist" data-tab="WATCHLIST" type="button">Near-Miss Watchlist</button>
 
         <select id="filterOutDate" class="filter-select" aria-label="Filter outbound departure date">
@@ -609,6 +693,34 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
           <option value="RMQ">RMQ (Taichung)</option>
           <option value="OPEN_JAW">Open-Jaw Taiwan Only</option>
         </select>
+
+        <select id="filterAsiaDest" class="filter-select" aria-label="Filter Israeli-carrier Asia destination" style="display:none;">
+          <option value="">Any Asia Destination (BKK / HKG / India)</option>
+          <option value="BKK">BKK (Bangkok)</option>
+          <option value="HKG">HKG (Hong Kong)</option>
+          <option value="BOM">BOM (Mumbai)</option>
+          <option value="DEL">DEL (New Delhi)</option>
+          <option value="GOI">GOI (Goa Dabolim)</option>
+          <option value="GOX">GOX (Goa Mopa)</option>
+          <option value="COK">COK (Kochi)</option>
+        </select>
+      </div>
+
+      <div id="israeliAsiaBanner" class="notice-banner" style="display:none; margin-bottom:14px;">
+        <div>
+          <strong>Direct Airline &amp; Comparison Quick-Check (Oct 3–9 → Oct 19–24, 2027):</strong>
+          Live prices below come from Kiwi Umbrella GraphQL + Google Flights round-trip fares (El Al <code>LY</code>, Arkia <code>IZ</code>, Israir <code>6H</code>). Direct websites block automated cloud scraping via WAF/bot gates — use the links to verify directly:
+        </div>
+        <div class="detail-links" style="margin-top:0;">
+          <a class="action-link secondary" href="https://www.elal.com/eng/israel" target="_blank" rel="noopener">El Al</a>
+          <a class="action-link secondary" href="https://www.ista.co.il/flights/" target="_blank" rel="noopener">ISTA</a>
+          <a class="action-link secondary" href="https://www.arkia.co.il/en/" target="_blank" rel="noopener">Arkia</a>
+          <a class="action-link secondary" href="https://www.israirairlines.com/" target="_blank" rel="noopener">Israir</a>
+          <a class="action-link secondary" href="https://www.skyscanner.co.il/transport/flights/tlv/bkk/271004/271023/?preferdirects=true" target="_blank" rel="noopener">Skyscanner BKK</a>
+          <a class="action-link secondary" href="https://www.skyscanner.co.il/transport/flights/tlv/hkg/271004/271023/?preferdirects=true" target="_blank" rel="noopener">Skyscanner HKG</a>
+          <a class="action-link secondary" href="https://www.skyscanner.co.il/transport/flights/tlv/bom/271004/271023/?preferdirects=true" target="_blank" rel="noopener">Skyscanner BOM</a>
+          <a class="action-link secondary" href="https://www.skyscanner.co.il/transport/flights/tlv/del/271004/271023/?preferdirects=true" target="_blank" rel="noopener">Skyscanner DEL</a>
+        </div>
       </div>
 
       <div id="flightsContainer" class="flight-list"></div>
@@ -622,7 +734,8 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       (4) 8–10h fast daytime city explore &amp; 18–20h East Europe/Hong Kong/Bangkok overnight hubs highlighted ·
       (5) Long layovers up to 28h accepted at any non-blocked hub ·
       (6) Self-transfer permitted on ≥4h layovers, strictly blocked under 4h ·
-      (7) Direct nonstop EVA Air (BR) Europe ↔ TPE flights tracked separately on the same dates.
+      (7) Direct nonstop EVA Air (BR) Europe ↔ TPE flights tracked separately on the same dates ·
+      (8) Nonstop Israeli carriers (El Al LY / Arkia IZ / Israir 6H) TLV ↔ BKK / HKG / India tracked daily on the same dates.
     </footer>
   </div>
 
@@ -649,7 +762,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     function badgeClass(text) {
-      if (text.includes('Ideal') || text.includes('Single Airline') || text.includes('Good-Price') || text.includes('EVA Air Direct') || text.includes('Nonstop')) return 'ideal';
+      if (text.includes('Ideal') || text.includes('Single Airline') || text.includes('Good-Price') || text.includes('EVA Air Direct') || text.includes('Nonstop') || text.includes('El Al') || text.includes('Arkia') || text.includes('Israir')) return 'ideal';
       if (text.includes('Explore') || text.includes('Overnight') || text.includes('Long Layover') || text.includes('Open-Jaw')) return 'explore';
       if (text.includes('Self-Transfer') || text.includes('4–6h')) return 'warn';
       return 'neutral';
@@ -667,6 +780,9 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       document.getElementById('metricMinEvaEu').textContent = fmtUsd(s.min_eva_europe_direct_price_usd);
       document.getElementById('metricMinEvaEuSub').textContent =
         `${s.eva_europe_direct_count || 0} nonstop EVA Air EU ↔ TPE options`;
+      document.getElementById('metricMinIsraeliAsia').textContent = fmtUsd(s.min_israeli_asia_price_usd);
+      document.getElementById('metricMinIsraeliAsiaSub').textContent =
+        `${s.israeli_asia_count || 0} nonstop El Al / Arkia / Israir options`;
       document.getElementById('metricLastRun').textContent = (STATE.checked_at_local || '').slice(0, 16).replace('T', ' ');
       document.getElementById('metricScannedCount').textContent =
         `${s.raw_candidates_scanned || 0} real live candidates evaluated`;
@@ -674,8 +790,10 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       const gfNote = STATE.providers?.google_flights?.horizon_note || '';
       const kiwiCount = STATE.providers?.kiwi?.raw_candidates_fetched || 0;
       const evaCount = STATE.providers?.eva_europe_direct?.kiwi?.raw_candidates_fetched || 0;
+      const ilKiwiCount = STATE.providers?.israeli_asia?.kiwi?.raw_candidates_fetched || 0;
+      const ilGfCount = STATE.providers?.israeli_asia?.google_flights?.roundtrip_itineraries || 0;
       document.getElementById('horizonNotice').innerHTML = `
-        <div><strong>Live Data Sources:</strong> Kiwi Umbrella GDS/Airline GraphQL (<span class="mono">${kiwiCount}</span> TLV + <span class="mono">${evaCount}</span> EVA EU direct) + Google Flights Live Engine. ${gfNote}</div>
+        <div><strong>Live Data Sources:</strong> Kiwi Umbrella GDS/Airline GraphQL (<span class="mono">${kiwiCount}</span> TLV + <span class="mono">${evaCount}</span> EVA EU + <span class="mono">${ilKiwiCount}</span> IL→Asia) + Google Flights Live Engine (<span class="mono">${ilGfCount}</span> IL→Asia RT). ${gfNote}</div>
       `;
     }
 
@@ -785,12 +903,15 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       const outFilter = document.getElementById('filterOutDate').value;
       const inFilter = document.getElementById('filterInDate').value;
       const twFilter = document.getElementById('filterTaiwanAirport').value;
+      const asiaFilter = document.getElementById('filterAsiaDest').value;
 
       let pool = activeTab === 'WATCHLIST'
         ? (STATE.watchlist_matches || [])
         : activeTab === 'EVA_EUROPE_DIRECT'
           ? (STATE.eva_europe_direct || [])
-          : (STATE.strict_matches || []);
+          : activeTab === 'ISRAELI_ASIA'
+            ? (STATE.israeli_asia_flights || [])
+            : (STATE.strict_matches || []);
 
       return pool.filter(it => {
         const lvs = [...(it.outbound_layovers || []), ...(it.inbound_layovers || [])];
@@ -800,7 +921,9 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
 
         if (outFilter && it.outbound_date !== outFilter) return false;
         if (inFilter && it.inbound_date !== inFilter) return false;
-        if (activeTab !== 'EVA_EUROPE_DIRECT') {
+        if (activeTab === 'ISRAELI_ASIA') {
+          if (asiaFilter && it.taiwan_arrival_airport !== asiaFilter && it.taiwan_departure_airport !== asiaFilter) return false;
+        } else if (activeTab !== 'EVA_EUROPE_DIRECT') {
           if (twFilter === 'OPEN_JAW' && !it.is_open_jaw_taiwan) return false;
           if (twFilter && twFilter !== 'OPEN_JAW' && it.taiwan_arrival_airport !== twFilter && it.taiwan_departure_airport !== twFilter) return false;
         }
@@ -810,10 +933,15 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
 
     function renderFlights() {
       const container = document.getElementById('flightsContainer');
+      const isIsraeliTab = activeTab === 'ISRAELI_ASIA';
+      document.getElementById('filterTaiwanAirport').style.display = (isIsraeliTab || activeTab === 'EVA_EUROPE_DIRECT') ? 'none' : '';
+      document.getElementById('filterAsiaDest').style.display = isIsraeliTab ? '' : 'none';
+      document.getElementById('israeliAsiaBanner').style.display = isIsraeliTab ? 'flex' : 'none';
+
       const items = filterItineraries();
       if (!items.length) {
         container.innerHTML = `<div style="padding:26px; text-align:center; color:var(--ink-muted);">
-          No itineraries match the currently selected filter combination today. Try switching tabs or clearing date filters.
+          No itineraries match the currently selected filter combination today. Try switching tabs or clearing date/destination filters.
         </div>`;
         return;
       }
@@ -846,6 +974,12 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         }
         if (it.google_flights_url) {
           linksHtml += `<a class="action-link secondary" href="${it.google_flights_url}" target="_blank" rel="noopener">Compare on Google Flights</a>`;
+        }
+        if (it.skyscanner_url) {
+          linksHtml += `<a class="action-link secondary" href="${it.skyscanner_url}" target="_blank" rel="noopener">Skyscanner</a>`;
+        }
+        if (it.kayak_url) {
+          linksHtml += `<a class="action-link secondary" href="${it.kayak_url}" target="_blank" rel="noopener">Kayak</a>`;
         }
 
         return `
@@ -887,7 +1021,7 @@ DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       });
     });
 
-    ['filterOutDate', 'filterInDate', 'filterTaiwanAirport'].forEach(id => {
+    ['filterOutDate', 'filterInDate', 'filterTaiwanAirport', 'filterAsiaDest'].forEach(id => {
       document.getElementById(id).addEventListener('change', renderFlights);
     });
 

@@ -15,7 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from config import DEFAULT_CONFIG, REPORTS_DIR, SearchConfig
-from evaluator import evaluate_eva_europe_direct, evaluate_itineraries
+from evaluator import evaluate_eva_europe_direct, evaluate_israeli_asia, evaluate_itineraries
 from notifier import (
     discover_chat_id,
     load_telegram_credentials,
@@ -24,10 +24,12 @@ from notifier import (
 )
 from providers.google_flights import (
     fetch_google_flights_eva_europe_direct,
+    fetch_google_flights_israeli_asia,
     fetch_google_flights_itineraries,
 )
 from providers.kiwi_graphql import (
     fetch_kiwi_eva_europe_direct,
+    fetch_kiwi_israeli_asia,
     fetch_kiwi_itineraries,
 )
 from report_generator import generate_html_dashboard, generate_markdown_report
@@ -64,7 +66,7 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
         next_run = compute_next_run(now_local, cfg)
 
         log.info(
-            "Starting live flight check for TLV <-> Taiwan + EVA Europe -> TPE (%s..%s -> %s..%s)",
+            "Starting live flight check for TLV <-> Taiwan + EVA Europe -> TPE + Israeli Carriers (BKK/HKG/India) (%s..%s -> %s..%s)",
             cfg.outbound_start,
             cfg.outbound_end,
             cfg.inbound_start,
@@ -94,10 +96,31 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
             known_inbound_sectors=eva_in_sectors or None,
         )
 
+        il_kiwi_raw, il_kiwi_meta = fetch_kiwi_israeli_asia(cfg)
+        il_rt_pairs: list[tuple[str, str, str]] = []
+        il_in_sectors = {}
+        for raw_it in sorted(il_kiwi_raw, key=lambda r: r.price_usd):
+            if len(raw_it.outbound.segments) == 1 and len(raw_it.inbound.segments) == 1:
+                o_seg = raw_it.outbound.segments[0]
+                i_seg = raw_it.inbound.segments[0]
+                in_d = i_seg.departure_local[:10]
+                in_carrier = (i_seg.carrier_code or i_seg.operating_carrier).upper()
+                il_in_sectors.setdefault((i_seg.origin_code.upper(), in_carrier, in_d), raw_it.inbound)
+                if o_seg.dest_code.upper() == i_seg.origin_code.upper():
+                    il_rt_pairs.append((o_seg.dest_code.upper(), o_seg.departure_local[:10], in_d))
+        il_gf_raw, il_gf_meta = fetch_google_flights_israeli_asia(
+            cfg,
+            today=now_local.date(),
+            candidate_pairs=il_rt_pairs or None,
+            known_inbound_sectors=il_in_sectors or None,
+        )
+
         combined_raw = kiwi_raw + gf_raw
         evaluated = evaluate_itineraries(combined_raw, previous_prices=prev_prices, cfg=cfg)
         eva_combined_raw = eva_kiwi_raw + eva_gf_raw
         eva_evaluated = evaluate_eva_europe_direct(eva_combined_raw, previous_prices=prev_prices, cfg=cfg)
+        il_combined_raw = il_kiwi_raw + il_gf_raw
+        il_evaluated = evaluate_israeli_asia(il_combined_raw, previous_prices=prev_prices, cfg=cfg)
 
         schedule_info = {
             "timezone": cfg.schedule_timezone,
@@ -114,15 +137,26 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
             run_date=now_local.date().isoformat(),
             checked_at_utc=now_utc.isoformat(),
             checked_at_local=now_local.isoformat(),
-            raw_candidates=len(combined_raw) + len(eva_combined_raw),
+            raw_candidates=len(combined_raw) + len(eva_combined_raw) + len(il_combined_raw),
             evaluated=evaluated,
             eva_europe_direct=eva_evaluated,
+            israeli_asia=il_evaluated,
             provider_meta={
                 "kiwi": kiwi_meta,
                 "google_flights": gf_meta,
                 "eva_europe_direct": {
                     "kiwi": eva_kiwi_meta,
                     "google_flights": eva_gf_meta,
+                },
+                "israeli_asia": {
+                    "kiwi": il_kiwi_meta,
+                    "google_flights": il_gf_meta,
+                    "direct_sites_note": (
+                        "Direct airline/agency websites (elal.com, ista.co.il, arkia.co.il, israirairlines.com, "
+                        "skyscanner.co.il, kayak.com) enforce anti-bot/WAF gates against automated cloud requests; "
+                        "live fares are pulled via Kiwi Umbrella GraphQL + Google Flights round-trip with 1-click "
+                        "comparison links provided for direct verification."
+                    ),
                 },
             },
             schedule_info=schedule_info,
@@ -135,7 +169,7 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
 
         s = snapshot["summary"]
         log.info(
-            "Check complete: scanned=%d strict=%d (ideal=%d, acceptable=%d) watchlist=%d best_strict=$%s eva_eu_direct=%d best_eva_eu=$%s telegram_sent=%s",
+            "Check complete: scanned=%d strict=%d (ideal=%d, acceptable=%d) watchlist=%d best_strict=$%s eva_eu_direct=%d best_eva_eu=$%s israeli_asia=%d best_il_asia=$%s telegram_sent=%s",
             s["raw_candidates_scanned"],
             s["strict_total_count"],
             s["strict_ideal_count"],
@@ -144,6 +178,8 @@ def run_daily_check(cfg: SearchConfig = DEFAULT_CONFIG) -> dict[str, Any]:
             s["min_strict_price_usd"],
             s["eva_europe_direct_count"],
             s["min_eva_europe_direct_price_usd"],
+            s["israeli_asia_count"],
+            s["min_israeli_asia_price_usd"],
             notify_res.get("sent"),
         )
         log.info("Reports updated: %s | %s", md_path, html_path)

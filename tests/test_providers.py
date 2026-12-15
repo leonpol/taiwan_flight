@@ -163,3 +163,114 @@ def test_query_gf_roundtrip_eva_builds_single_ticket_itinerary() -> None:
     assert it.inbound.segments[0].carrier_code == "BR"
     assert it.inbound.segments[0].flight_number == "65"
     assert it.inbound.segments[0].departure_local.startswith("2027-10-20")
+
+
+def test_select_israeli_asia_rt_pairs_balances_bkk_and_probes_hkg_india() -> None:
+    from datetime import date
+    from providers.google_flights import _select_israeli_asia_rt_pairs
+
+    kiwi_bkk_pairs = [
+        ("BKK", "2027-10-04", "2027-10-23"),
+        ("BKK", "2027-10-03", "2027-10-19"),
+        ("BKK", "2027-10-06", "2027-10-20"),
+    ]
+    pairs = _select_israeli_asia_rt_pairs(
+        DEFAULT_CONFIG,
+        today=date(2026, 12, 15),
+        candidate_pairs=kiwi_bkk_pairs,
+    )
+    assert ("BKK", "2027-10-04", "2027-10-23") in pairs
+    assert any(p[0] == "HKG" for p in pairs)
+    assert any(p[0] == "BOM" for p in pairs)
+    assert any(p[0] == "DEL" for p in pairs)
+    assert len(pairs) <= 25
+
+
+def test_query_gf_roundtrip_israeli_asia_filters_to_israeli_carriers() -> None:
+    from models import FlightSector, FlightSegment
+    from providers.google_flights import _query_gf_roundtrip_israeli_asia
+
+    ly_seg = FlightSegment(
+        carrier_code="LY",
+        carrier_name="El Al",
+        flight_number="85",
+        operating_carrier="LY",
+        origin_code="TLV",
+        origin_name="Tel Aviv",
+        origin_city="Tel Aviv",
+        origin_country="IL",
+        dest_code="BKK",
+        dest_name="Bangkok",
+        dest_city="Bangkok",
+        dest_country="TH",
+        departure_local="2027-10-04T20:45:00",
+        arrival_local="2027-10-05T12:15:00",
+        duration_minutes=690,
+    )
+    iz_seg = FlightSegment(
+        carrier_code="IZ",
+        carrier_name="Arkia",
+        flight_number="591",
+        operating_carrier="IZ",
+        origin_code="TLV",
+        origin_name="Tel Aviv",
+        origin_city="Tel Aviv",
+        origin_country="IL",
+        dest_code="BKK",
+        dest_name="Bangkok",
+        dest_city="Bangkok",
+        dest_country="TH",
+        departure_local="2027-10-04T22:00:00",
+        arrival_local="2027-10-05T13:30:00",
+        duration_minutes=690,
+    )
+    tg_seg = FlightSegment(
+        carrier_code="TG",
+        carrier_name="Thai Airways",
+        flight_number="999",
+        operating_carrier="TG",
+        origin_code="TLV",
+        origin_name="Tel Aviv",
+        origin_city="Tel Aviv",
+        origin_country="IL",
+        dest_code="BKK",
+        dest_name="Bangkok",
+        dest_city="Bangkok",
+        dest_country="TH",
+        departure_local="2027-10-04T19:00:00",
+        arrival_local="2027-10-05T10:30:00",
+        duration_minutes=690,
+    )
+    parsed = [
+        (1432, 1, FlightSector(segments=[ly_seg], total_duration_minutes=690), "https://www.google.com/travel/flights/search?tfs=ly"),
+        (1240, 1, FlightSector(segments=[iz_seg], total_duration_minutes=690), "https://www.google.com/travel/flights/search?tfs=iz"),
+        (1100, 1, FlightSector(segments=[tg_seg], total_duration_minutes=690), "https://www.google.com/travel/flights/search?tfs=tg"),
+    ]
+
+    with (
+        patch("providers.google_flights.fetch_flights_html", return_value="<html></html>"),
+        patch("providers.google_flights._parse_gf_oneway_html", return_value=(parsed, None)),
+    ):
+        _lbl, items, err = _query_gf_roundtrip_israeli_asia("BKK", "2027-10-04", "2027-10-23", DEFAULT_CONFIG)
+
+    assert err is None
+    assert len(items) == 2
+    carriers = {it.outbound.segments[0].carrier_code: it for it in items}
+    assert set(carriers.keys()) == {"LY", "IZ"}
+    assert carriers["LY"].price_usd == 1432
+    assert carriers["LY"].inbound.segments[0].carrier_code == "LY"
+    assert carriers["IZ"].price_usd == 1240
+    assert carriers["IZ"].inbound.segments[0].carrier_code == "IZ"
+
+
+def test_build_skyscanner_and_kayak_urls() -> None:
+    from providers.google_flights import build_kayak_url, build_skyscanner_url
+
+    assert (
+        build_skyscanner_url("2027-10-04", "2027-10-23", "BKK")
+        == "https://www.skyscanner.co.il/transport/flights/tlv/bkk/271004/271023/?preferdirects=true"
+    )
+    assert (
+        build_kayak_url("2027-10-04", "2027-10-23", "BOM")
+        == "https://www.kayak.com/flights/TLV-BOM/2027-10-04/2027-10-23?sort=price_a&fs=stops=0"
+    )

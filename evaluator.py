@@ -7,6 +7,8 @@ from datetime import datetime, time, timedelta
 from airports import (
     AIRPORT_CITY_PROFILES,
     EVA_EUROPE_AIRPORTS,
+    ISRAELI_ASIA_DESTINATIONS,
+    ISRAELI_CARRIERS,
     OVERNIGHT_18_20H_AIRPORTS,
     TAIWAN_AIRPORTS,
     is_blocked_station,
@@ -716,6 +718,129 @@ def evaluate_eva_europe_direct(
     if evaluated:
         min_eva = min(it.price_usd for it in evaluated)
         outlier_cap = max(3500, int(min_eva * 2.2))
+        evaluated = [it for it in evaluated if it.price_usd <= outlier_cap]
+
+    evaluated.sort(key=lambda x: (x.score, x.price_usd))
+    return evaluated
+
+
+def evaluate_israeli_asia(
+    raw_list: list[RawItinerary],
+    previous_prices: dict[str, int] | None = None,
+    cfg: SearchConfig = DEFAULT_CONFIG,
+) -> list[EvaluatedItinerary]:
+    """Deduplicate, validate, and rank nonstop Israeli-carrier (LY/IZ/6H) TLV <-> BKK / HKG / India flights."""
+    previous_prices = previous_prices or {}
+    allowed_carriers = {c.upper() for c in cfg.israeli_carriers}
+    allowed_dests = {c.upper() for c in cfg.israeli_asia_airports}
+    tlv = cfg.origin_airport.upper()
+
+    dedup: dict[str, RawItinerary] = {}
+    for raw in raw_list:
+        fp = raw.route_fingerprint()
+        if fp not in dedup or raw.price_usd < dedup[fp].price_usd:
+            dedup[fp] = raw
+
+    evaluated: list[EvaluatedItinerary] = []
+    for fp, raw in dedup.items():
+        if len(raw.outbound.segments) != 1 or len(raw.inbound.segments) != 1:
+            continue
+
+        out_seg = raw.outbound.segments[0]
+        in_seg = raw.inbound.segments[0]
+
+        out_c = out_seg.carrier_code.upper()
+        out_op = out_seg.operating_carrier.upper()
+        in_c = in_seg.carrier_code.upper()
+        in_op = in_seg.operating_carrier.upper()
+
+        if out_c in BLOCKED_CARRIERS or out_op in BLOCKED_CARRIERS or in_c in BLOCKED_CARRIERS or in_op in BLOCKED_CARRIERS:
+            continue
+
+        out_carrier = out_c if out_c in allowed_carriers else (out_op if out_op in allowed_carriers else "")
+        in_carrier = in_c if in_c in allowed_carriers else (in_op if in_op in allowed_carriers else "")
+        if not (out_carrier and in_carrier):
+            continue
+
+        out_orig = out_seg.origin_code.upper()
+        out_dest = out_seg.dest_code.upper()
+        in_orig = in_seg.origin_code.upper()
+        in_dest = in_seg.dest_code.upper()
+        if out_orig != tlv or out_dest not in allowed_dests:
+            continue
+        if in_orig not in allowed_dests or in_dest != tlv:
+            continue
+        if is_blocked_station(out_dest, out_seg.dest_country) or is_blocked_station(in_orig, in_seg.origin_country):
+            continue
+
+        out_dep_date = _parse_local(raw.outbound.departure_local).date()
+        in_dep_date = _parse_local(raw.inbound.departure_local).date()
+        in_arr_date = _parse_local(raw.inbound.arrival_local).date()
+        if not (cfg.outbound_start <= out_dep_date <= cfg.outbound_end):
+            continue
+        if not (cfg.inbound_start <= in_dep_date <= cfg.inbound_end):
+            continue
+
+        is_asia_open_jaw = out_dest != in_orig
+        out_carrier_name = ISRAELI_CARRIERS.get(out_carrier, out_carrier)
+        in_carrier_name = ISRAELI_CARRIERS.get(in_carrier, in_carrier)
+        dest_city = ISRAELI_ASIA_DESTINATIONS.get(out_dest, (out_dest, ""))[0]
+
+        if out_carrier == in_carrier:
+            carrier_badge = f"{out_carrier_name} ({out_carrier})"
+        else:
+            carrier_badge = f"{out_carrier_name} + {in_carrier_name}"
+
+        badges = [carrier_badge]
+        if is_asia_open_jaw:
+            badges.append(f"Open-Jaw ({out_dest} / {in_orig})")
+        else:
+            badges.append(f"{dest_city} Nonstop")
+
+        if raw.pnr_count == 1 and raw.ticket_structure == "single_ticket":
+            badges.append("Single Airline Ticket")
+        else:
+            badges.append("2 Separate One-Ways")
+
+        prev_price = previous_prices.get(fp)
+        delta = (raw.price_usd - prev_price) if prev_price is not None else None
+        score = round(raw.price_usd + (25.0 if is_asia_open_jaw else 0.0), 1)
+        summary_note = (
+            f"{carrier_badge} nonstop {out_seg.carrier_code}{out_seg.flight_number} ({tlv}→{out_dest}) & "
+            f"{in_seg.carrier_code}{in_seg.flight_number} ({in_orig}→{tlv})"
+        )
+
+        evaluated.append(
+            EvaluatedItinerary(
+                fingerprint=fp,
+                source_provider=raw.source_provider,
+                price_usd=raw.price_usd,
+                pnr_count=raw.pnr_count,
+                ticket_structure=raw.ticket_structure,
+                is_open_jaw_taiwan=False,
+                taiwan_arrival_airport=out_dest,
+                taiwan_departure_airport=in_orig,
+                outbound_date=out_dep_date.isoformat(),
+                inbound_date=in_dep_date.isoformat(),
+                inbound_arrival_tlv_date=in_arr_date.isoformat(),
+                outbound=raw.outbound,
+                inbound=raw.inbound,
+                outbound_layovers=[],
+                inbound_layovers=[],
+                tier="ISRAELI_ASIA",
+                score=score,
+                badges=badges,
+                summary_note=summary_note,
+                booking_url=raw.booking_url,
+                inbound_booking_url=raw.inbound_booking_url,
+                previous_price_usd=prev_price,
+                price_delta_usd=delta,
+            )
+        )
+
+    if evaluated:
+        min_il = min(it.price_usd for it in evaluated)
+        outlier_cap = max(3500, int(min_il * 2.2))
         evaluated = [it for it in evaluated if it.price_usd <= outlier_cap]
 
     evaluated.sort(key=lambda x: (x.score, x.price_usd))

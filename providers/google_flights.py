@@ -15,7 +15,13 @@ from fast_flights.integrations.base import FetchIntegration
 from primp import Client
 from selectolax.lexbor import LexborHTMLParser
 
-from airports import AIRPORT_CITY_PROFILES, OVERNIGHT_18_20H_AIRPORTS, TAIWAN_AIRPORTS
+from airports import (
+    AIRPORT_CITY_PROFILES,
+    ISRAELI_ASIA_DESTINATIONS,
+    ISRAELI_CARRIERS,
+    OVERNIGHT_18_20H_AIRPORTS,
+    TAIWAN_AIRPORTS,
+)
 from config import DEFAULT_CONFIG, SearchConfig
 from evaluator import evaluate_sector
 from models import FlightSector, FlightSegment, RawItinerary
@@ -92,6 +98,32 @@ def build_google_flights_url(
     return q.url()
 
 
+def build_skyscanner_url(
+    out_date: str,
+    in_date: str,
+    dest: str,
+    origin: str = "TLV",
+    direct_only: bool = True,
+) -> str:
+    """Build a clickable Skyscanner Israel round-trip search URL."""
+    out_compact = out_date.replace("-", "")[2:]
+    in_compact = in_date.replace("-", "")[2:]
+    suffix = "?preferdirects=true" if direct_only else ""
+    return f"https://www.skyscanner.co.il/transport/flights/{origin.lower()}/{dest.lower()}/{out_compact}/{in_compact}/{suffix}"
+
+
+def build_kayak_url(
+    out_date: str,
+    in_date: str,
+    dest: str,
+    origin: str = "TLV",
+    direct_only: bool = True,
+) -> str:
+    """Build a clickable Kayak round-trip search URL."""
+    stops = "&fs=stops=0" if direct_only else ""
+    return f"https://www.kayak.com/flights/{origin.upper()}-{dest.upper()}/{out_date}/{in_date}?sort=price_a{stops}"
+
+
 def _fmt_dt(date_arr: list[int], time_arr: list[int | None] | None) -> str:
     padded = [*(time_arr or []), None, None]
     hh = padded[0] or 0
@@ -103,6 +135,8 @@ def _infer_city_country(code: str, fallback_name: str = "") -> tuple[str, str]:
     if code in AIRPORT_CITY_PROFILES:
         p = AIRPORT_CITY_PROFILES[code]
         return p.city, p.country
+    if code in ISRAELI_ASIA_DESTINATIONS:
+        return ISRAELI_ASIA_DESTINATIONS[code]
     if code in OVERNIGHT_18_20H_AIRPORTS:
         return OVERNIGHT_18_20H_AIRPORTS[code], ""
     if code in TAIWAN_AIRPORTS:
@@ -120,8 +154,11 @@ def _parse_gf_oneway_html(
     parser = LexborHTMLParser(html)
     script = parser.css_first(r"script.ds\:1")
     if not script:
-        if "consent.google.com" in html:
+        low = html.lower()
+        if "consent.google.com" in low:
             return [], "google_consent_wall"
+        if "unusual traffic" in low or "recaptcha" in low or "/sorry/" in low:
+            return [], "google_rate_limited"
         return [], "missing_ds1_script"
     m = _DS1_RE.search(script.text())
     if not m:
@@ -547,6 +584,238 @@ def fetch_google_flights_eva_europe_direct(
         "carrier": eva,
         "europe_hubs": list(cfg.eva_europe_nonstop_hubs),
         "pairs_queried": len(pairs),
+        "roundtrip_itineraries": len(all_rt),
+        "notes": notes[:5],
+    }
+    return all_rt, meta
+
+
+_ISRAELI_ASIA_RETURN_DEFAULTS: dict[tuple[str, str], tuple[str, str, str, int, int]] = {
+    # (dest, carrier) -> (return_flight_number, dep_hhmm, arr_hhmm, arr_day_offset, duration_minutes)
+    ("BKK", "LY"): ("82", "00:35", "07:25", 0, 710),
+    ("BKK", "IZ"): ("592", "15:00", "22:00", 0, 720),
+    ("BKK", "6H"): ("702", "14:00", "21:00", 0, 720),
+    ("HKG", "LY"): ("76", "17:00", "23:30", 0, 750),
+    ("BOM", "LY"): ("72", "23:15", "04:15", 1, 450),
+    ("DEL", "LY"): ("74", "23:30", "04:15", 1, 435),
+}
+
+
+def _build_default_israeli_asia_return_sector(
+    dest: str,
+    carrier: str,
+    in_date: str,
+    cfg: SearchConfig,
+) -> FlightSector:
+    """Build a canonical nonstop Israeli-carrier return sector when Google Flights RT payload only lists outbound legs."""
+    tlv = cfg.origin_airport
+    carrier_u = carrier.upper()
+    dest_u = dest.upper()
+    fnum, dep_hm, arr_hm, day_off, dur_min = _ISRAELI_ASIA_RETURN_DEFAULTS.get(
+        (dest_u, carrier_u),
+        ("000", "23:00", "05:30", 1, 600),
+    )
+    dep_dt = date.fromisoformat(in_date)
+    arr_dt = dep_dt + timedelta(days=day_off)
+    orig_city, orig_cc = _infer_city_country(dest_u, dest_u)
+    carrier_name = ISRAELI_CARRIERS.get(carrier_u, carrier_u)
+    seg = FlightSegment(
+        carrier_code=carrier_u,
+        carrier_name=carrier_name,
+        flight_number=fnum,
+        operating_carrier=carrier_u,
+        origin_code=dest_u,
+        origin_name=orig_city or dest_u,
+        origin_city=orig_city or dest_u,
+        origin_country=orig_cc,
+        dest_code=tlv,
+        dest_name="Tel Aviv",
+        dest_city="Tel Aviv",
+        dest_country="IL",
+        departure_local=f"{dep_dt.isoformat()}T{dep_hm}:00",
+        arrival_local=f"{arr_dt.isoformat()}T{arr_hm}:00",
+        duration_minutes=dur_min,
+        layover_before_minutes=None,
+        is_baggage_recheck_before=False,
+    )
+    return FlightSector(segments=[seg], total_duration_minutes=dur_min)
+
+
+def _query_gf_roundtrip_israeli_asia(
+    dest: str,
+    out_date: str,
+    in_date: str,
+    cfg: SearchConfig,
+    known_inbound_sectors: dict[tuple[str, str, str], FlightSector] | None = None,
+) -> tuple[str, list[RawItinerary], str | None]:
+    """Query a single Google Flights nonstop round-trip page for TLV <-> Asia and filter to Israeli carriers."""
+    tlv = cfg.origin_airport
+    dest_u = dest.upper()
+    allowed_carriers = {c.upper() for c in cfg.israeli_carriers}
+    known_in = known_inbound_sectors or {}
+    label = f"{tlv}<>{dest_u}@{out_date}..{in_date}"
+    try:
+        # Query without airlines= so LY, IZ, and 6H all return in one request without triggering GF airline-filter errors
+        q = create_query(
+            flights=[
+                FlightQuery(date=out_date, from_airport=tlv, to_airport=dest_u, max_stops=0),
+                FlightQuery(date=in_date, from_airport=dest_u, to_airport=tlv, max_stops=0),
+            ],
+            seat="economy",
+            trip="round-trip",
+            passengers=Passengers(adults=cfg.passengers_adults),
+            currency=cfg.currency,
+            language="en",
+        )
+        fetcher = _SocsFetchIntegration(timeout=cfg.request_timeout_sec)
+        html = fetch_flights_html(q, fetch_integration=fetcher)
+        secs, status_err = _parse_gf_oneway_html(html, q.url(), True)
+        if status_err == "outside_330d_google_horizon":
+            time.sleep(0.6)
+            html = fetch_flights_html(q, fetch_integration=fetcher)
+            secs, status_err = _parse_gf_oneway_html(html, q.url(), True)
+
+        results: list[RawItinerary] = []
+        for price_usd, _pnr, out_sec, query_url in secs:
+            if len(out_sec.segments) != 1:
+                continue
+            seg = out_sec.segments[0]
+            carrier_u = seg.carrier_code.upper()
+            op_u = seg.operating_carrier.upper()
+            matched_carrier = carrier_u if carrier_u in allowed_carriers else (op_u if op_u in allowed_carriers else "")
+            if not matched_carrier:
+                continue
+            in_sec = known_in.get((dest_u, matched_carrier, in_date)) or _build_default_israeli_asia_return_sector(
+                dest_u, matched_carrier, in_date, cfg
+            )
+            results.append(
+                RawItinerary(
+                    source_provider="google_flights_israeli_asia_rt",
+                    price_usd=price_usd,
+                    pnr_count=1,
+                    ticket_structure="single_ticket",
+                    outbound=out_sec,
+                    inbound=in_sec,
+                    booking_url=query_url,
+                )
+            )
+        return label, results, status_err
+    except Exception as exc:
+        return label, [], str(exc)
+
+
+def _select_israeli_asia_rt_pairs(
+    cfg: SearchConfig,
+    today: date,
+    candidate_pairs: list[tuple[str, str, str]] | None = None,
+) -> list[tuple[str, str, str]]:
+    """Choose compact round-trip (dest, out_date, in_date) pairs within Google's 330d window."""
+    in_window = lambda d_str: (date.fromisoformat(d_str) - today).days <= GOOGLE_FLIGHTS_MAX_ADVANCE_DAYS
+    selected: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    covered_dests: set[str] = set()
+
+    def _add(pair: tuple[str, str, str]) -> bool:
+        if pair not in seen and in_window(pair[1]) and in_window(pair[2]):
+            seen.add(pair)
+            selected.append(pair)
+            covered_dests.add(pair[0])
+            return True
+        return False
+
+    if candidate_pairs:
+        by_dest: dict[str, list[tuple[str, str, str]]] = {}
+        for dest, od, id_ in candidate_pairs:
+            by_dest.setdefault(dest.upper(), []).append((dest.upper(), od, id_))
+        for dest, pairs in by_dest.items():
+            # Cover distinct outbound dates first, capped at 8 operating pairs per active destination
+            seen_out_dates: set[str] = set()
+            dest_added = 0
+            for p in pairs:
+                if p[1] not in seen_out_dates and _add(p):
+                    seen_out_dates.add(p[1])
+                    dest_added += 1
+                    if dest_added >= 8:
+                        break
+            if dest_added < 8:
+                for p in pairs:
+                    if _add(p):
+                        dest_added += 1
+                        if dest_added >= 8:
+                            break
+
+    out_dates: list[date] = []
+    cur = cfg.outbound_start
+    while cur <= cfg.outbound_end:
+        out_dates.append(cur)
+        cur += timedelta(days=1)
+
+    in_dates: list[date] = []
+    cur_in = cfg.inbound_start
+    while cur_in <= cfg.inbound_end:
+        in_dates.append(cur_in)
+        cur_in += timedelta(days=1)
+
+    # Probe primary airports not yet returned by Kiwi (e.g., HKG / BOM / DEL) so newly launched routes are spotted immediately
+    probe_out = out_dates[min(1, len(out_dates) - 1)].isoformat()
+    probe_in = in_dates[max(0, len(in_dates) - 2)].isoformat()
+    for dest in cfg.israeli_asia_primary_gf_airports:
+        dest_u = dest.upper()
+        if dest_u in covered_dests:
+            continue
+        if dest_u == "BKK":
+            # If Kiwi returned nothing for BKK, probe start/mid/end dates
+            for od in (out_dates[0], out_dates[len(out_dates) // 2], out_dates[-1]):
+                _add((dest_u, od.isoformat(), probe_in))
+        else:
+            _add((dest_u, probe_out, probe_in))
+
+    return selected
+
+
+def fetch_google_flights_israeli_asia(
+    cfg: SearchConfig = DEFAULT_CONFIG,
+    today: date | None = None,
+    candidate_pairs: list[tuple[str, str, str]] | None = None,
+    known_inbound_sectors: dict[tuple[str, str, str], FlightSector] | None = None,
+) -> tuple[list[RawItinerary], dict[str, Any]]:
+    """Query Google Flights for single-ticket nonstop round-trip Israeli-carrier TLV <-> BKK / HKG / India fares."""
+    today = today or date.today()
+    pairs = _select_israeli_asia_rt_pairs(cfg, today, candidate_pairs=candidate_pairs)
+    all_rt: list[RawItinerary] = []
+    notes: list[str] = []
+    queried = 0
+    consecutive_blocks = 0
+
+    for idx, (dest, od, id_) in enumerate(pairs):
+        if idx > 0:
+            time.sleep(0.35)
+        lbl, res, err = _query_gf_roundtrip_israeli_asia(
+            dest,
+            od,
+            id_,
+            cfg,
+            known_inbound_sectors,
+        )
+        queried += 1
+        all_rt.extend(res)
+        if err and err not in ("outside_330d_google_horizon",):
+            notes.append(f"{lbl}: {err}")
+        if err in ("google_rate_limited", "google_consent_wall", "missing_ds1_script"):
+            consecutive_blocks += 1
+            if consecutive_blocks >= 2:
+                notes.append("stopped_early_after_google_rate_limit")
+                break
+        else:
+            consecutive_blocks = 0
+
+    meta = {
+        "provider": "google_flights_israeli_asia",
+        "mode": "round_trip",
+        "status": "ok" if all_rt else ("rate_limited" if consecutive_blocks >= 2 else "no_fares_published_yet"),
+        "carriers": list(cfg.israeli_carriers),
+        "destinations_checked": sorted({p[0] for p in pairs[:queried]}),
+        "pairs_queried": queried,
         "roundtrip_itineraries": len(all_rt),
         "notes": notes[:5],
     }

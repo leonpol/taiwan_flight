@@ -22,6 +22,24 @@ EVA_EUROPE_AIRPORTS: dict[str, str] = {
     "LHR": "London (Heathrow)",
 }
 
+# Israeli carriers tracked for TLV <-> BKK / HKG / India
+ISRAELI_CARRIERS: dict[str, str] = {
+    "LY": "El Al",
+    "IZ": "Arkia",
+    "6H": "Israir",
+}
+
+# Target destinations for the Israeli-carrier Asia daily check (BKK / HKG / India)
+ISRAELI_ASIA_DESTINATIONS: dict[str, tuple[str, str]] = {
+    "BKK": ("Bangkok", "TH"),
+    "HKG": ("Hong Kong", "HK"),
+    "BOM": ("Mumbai", "IN"),
+    "DEL": ("New Delhi", "IN"),
+    "GOI": ("Goa (Dabolim)", "IN"),
+    "GOX": ("Goa (Mopa)", "IN"),
+    "COK": ("Kochi", "IN"),
+}
+
 # Requirement 4: Strict blocklist — No layovers in Turkey or the Persian Gulf
 BLOCKED_COUNTRIES: frozenset[str] = frozenset(
     {
